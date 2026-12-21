@@ -10,6 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const S3_PORT = 4569;
 const APP_PORT = Number(process.env.PORT) || 3000;
 const BUCKET = 'demo-bucket';
+const DEMO_ADMIN_KEY = 'demo-admin-key-123'; // demo only; the real one lives in .env / Render
 
 const portFree = (port) =>
   new Promise((resolve) => {
@@ -55,7 +56,12 @@ Object.assign(process.env, {
   S3_ENDPOINT: process.env.DEMO_S3_ENDPOINT || `http://localhost:${S3_PORT}`,
   AWS_ACCESS_KEY_ID: 'S3RVER',
   AWS_SECRET_ACCESS_KEY: 'S3RVER',
+  ADMIN_KEY: DEMO_ADMIN_KEY,
+  // Never send real Telegram messages from the demo
+  TELEGRAM_BOT_TOKEN: '',
+  TELEGRAM_CHAT_ID: '',
 });
 
 console.log('Demo mode: using a fake local S3 (no AWS needed).');
 await import('./server.js');
+console.log(`Become admin on this computer: http://localhost:${APP_PORT}/admin?key=${DEMO_ADMIN_KEY}`);

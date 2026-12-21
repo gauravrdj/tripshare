@@ -11,8 +11,11 @@ import {
   Upload,
   User,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
+import JoinGate from '../components/JoinGate.jsx';
+import MembersDialog from '../components/MembersDialog.jsx';
 import { Avatar, Button, ProgressCard, useToast } from '../components/ui.jsx';
 import PhotoTile from '../components/PhotoTile.jsx';
 import Lightbox from '../components/Lightbox.jsx';
@@ -45,14 +48,29 @@ export default function Trip({ code, navigate }) {
   const [namePrompt, setNamePrompt] = useState(null); // { initial, resolve }
   const [me, setMe] = useState(storage.getName);
   const [dragging, setDragging] = useState(false);
+  const [gate, setGate] = useState(null); // { status, tripName, ownerName } when not approved
+  const [showPeople, setShowPeople] = useState(false);
   const fileInput = useRef(null);
 
   // ---- data ----------------------------------------------------------------
 
+  const lastPending = useRef(0);
+
   const refresh = useCallback(async () => {
     const data = await api(`/api/trips/${code}`);
     setLoadError('');
-    setTrip({ name: data.name, code: data.code });
+    setGate(null);
+    setTrip({
+      name: data.name,
+      code: data.code,
+      role: data.role,
+      ownerName: data.ownerName,
+      pendingCount: data.pendingCount,
+    });
+    if (data.pendingCount > lastPending.current) {
+      toast(`${plural(data.pendingCount, 'person is', 'people are')} asking to join. Tap People to approve.`);
+    }
+    lastPending.current = data.pendingCount;
     storage.rememberTrip(data.code, data.name, data.photos.length);
     // Grid image: the small thumb when there is one, else the HEIC preview, else the original.
     // Keep a tile's first URL so it never re-downloads; `url` stays fresh for saving.
@@ -66,20 +84,27 @@ export default function Trip({ code, navigate }) {
       });
     });
     return data.photos;
-  }, [code]);
+  }, [code, toast]);
 
-  useEffect(() => {
-    let alive = true;
-    refresh().catch((err) => {
-      if (!alive) return;
+  // 404: no such trip. 403: not approved (yet), so show the "ask to join" screen.
+  const handleLoadError = useCallback(
+    (err, { quiet = false } = {}) => {
       if (err.status === 404) {
         storage.forgetTrip(code);
         setNotFound(true);
-      } else {
+      } else if (err.status === 403) {
+        setGate(err.data);
+      } else if (!quiet) {
         setLoadError(err.message);
       }
-    });
-    const tick = () => !document.hidden && refresh().catch(() => {});
+    },
+    [code],
+  );
+
+  useEffect(() => {
+    let alive = true;
+    refresh().catch((err) => alive && handleLoadError(err));
+    const tick = () => !document.hidden && refresh().catch((err) => alive && handleLoadError(err, { quiet: true }));
     const timer = setInterval(tick, REFRESH_MS);
     document.addEventListener('visibilitychange', tick);
     return () => {
@@ -87,7 +112,7 @@ export default function Trip({ code, navigate }) {
       clearInterval(timer);
       document.removeEventListener('visibilitychange', tick);
     };
-  }, [code, refresh]);
+  }, [code, refresh, handleLoadError]);
 
   useEffect(() => {
     document.title = trip ? `${trip.name} · TripShare` : 'TripShare';
@@ -281,8 +306,29 @@ export default function Trip({ code, navigate }) {
     );
   }
 
+  if (gate) {
+    return (
+      <JoinGate
+        code={code}
+        gate={gate}
+        onRefresh={() => refresh().catch((err) => handleLoadError(err, { quiet: true }))}
+        navigate={navigate}
+      />
+    );
+  }
+
   const count = photos?.length ?? 0;
   const uploadPct = upload ? Math.round((upload.bytesSent / Math.max(1, upload.bytesTotal)) * 100) : 0;
+  const canManage = trip?.role === 'owner' || trip?.role === 'admin';
+
+  async function downloadZip() {
+    try {
+      const { url } = await api(`/api/trips/${code}/zip-link`, { method: 'POST' });
+      location.href = url;
+    } catch (err) {
+      toast(err.message, { tone: 'error' });
+    }
+  }
 
   return (
     <div className="min-h-dvh pb-40">
@@ -302,6 +348,16 @@ export default function Trip({ code, navigate }) {
               {photos ? `${plural(count, 'photo')} · ${plural(people.length, 'person', 'people')}` : 'Loading…'}
             </p>
           </div>
+          {canManage && (
+            <Button size="sm" className="relative" onClick={() => setShowPeople(true)} aria-label="People">
+              <Users /> <span className="hidden sm:inline">People</span>
+              {trip.pendingCount > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full bg-rose-500 text-[11px] font-bold text-white ring-2 ring-zinc-50 dark:ring-zinc-950">
+                  {trip.pendingCount}
+                </span>
+              )}
+            </Button>
+          )}
           <Button variant="primary" size="sm" onClick={invite}>
             <UserPlus /> Invite
           </Button>
@@ -354,9 +410,7 @@ export default function Trip({ code, navigate }) {
               <Download /> {filter ? `Save ${shown.length}` : 'Save all'}
             </Button>
             <Button
-              as="a"
-              href={`/api/trips/${code}/download.zip`}
-              download
+              onClick={downloadZip}
               size="icon"
               title="Download everything as a ZIP"
               aria-label="Download ZIP"
@@ -483,6 +537,13 @@ export default function Trip({ code, navigate }) {
         <SaveDialog list={saveList} onClose={() => setSaveList(null)} onDownloadInstead={downloadAsFiles} />
       )}
       {namePrompt && <NameDialog initial={namePrompt.initial} onDone={finishName} />}
+      {showPeople && (
+        <MembersDialog
+          code={code}
+          onClose={() => setShowPeople(false)}
+          onChanged={() => refresh().catch(() => {})}
+        />
+      )}
     </div>
   );
 }

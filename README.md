@@ -104,13 +104,36 @@ the server an IAM role with the same policy instead of access keys.
 - To clean up automatically, add an S3 **lifecycle rule** on the `trips/` prefix
   that moves photos to a cheaper storage class or deletes them after, say, a year.
 
+## Who can do what (approvals)
+
+- **Admin (you):** open `<site>/admin?key=<ADMIN_KEY>` once on each of your own
+  devices. Admin devices create trips directly, can open every trip, and approve
+  everyone else's trip requests. Never share this link.
+- **New trips:** anyone else taps *Request album*. You get a Telegram message with
+  ✅ Approve / ❌ Decline (or see it on the Admin page). On approval the trip is
+  created and the requester becomes its **owner**.
+- **Joining:** a trip link alone shows nothing but *Ask to join*. The owner
+  approves people under **People** in the trip (you also get a Telegram ping for
+  your own trips). Owners can remove people at any time.
+- There are no accounts: each browser keeps a random device key (only its hash is
+  stored). A friend on a new phone, or who cleared their browser, asks again.
+- Requests are rate-limited per IP and per device to stop spam.
+
+### Telegram setup (optional, ~3 minutes)
+
+1. In Telegram, message **@BotFather** → `/newbot` → pick a name → copy the token.
+2. Put it in `.env` as `TELEGRAM_BOT_TOKEN=…`, open your new bot and tap **Start**.
+3. Run `npm run telegram` and copy the `TELEGRAM_CHAT_ID=…` line it prints into `.env`.
+4. Add the same three values (`ADMIN_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`)
+   on Render. The Approve buttons need the https site, so they work once deployed;
+   locally, approve from the Admin page.
+
 ## Security notes
 
-- **The trip code is the password.** Anyone who has it can see and add photos.
-  Codes are random (about 850 billion possibilities), but don't post them publicly.
+- Photos are private to approved people: the API only hands out (short-lived)
+  photo links to the owner, approved members and the admin.
 - No one can delete photos through the app; delete them from the S3 console if needed.
-- Before running this publicly at scale, consider adding rate limiting (e.g.
-  `express-rate-limit`) to stop people guessing codes.
+- Keep `.env` (AWS keys, `ADMIN_KEY`, bot token) out of git; it's in `.gitignore`.
 
 ## Project layout
 

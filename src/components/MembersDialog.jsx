@@ -1,0 +1,150 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Check, Crown, X } from 'lucide-react';
+import { Avatar, Button, Modal, Spinner, useToast } from './ui.jsx';
+import { StatusBadge } from './RequestCard.jsx';
+import { api, timeAgo } from '../lib/utils.js';
+
+/** Owner/admin: approve people waiting to join, or remove people. */
+export default function MembersDialog({ code, onClose, onChanged }) {
+  const toast = useToast();
+  const [data, setData] = useState(null);
+  const [busyId, setBusyId] = useState(null);
+
+  const load = useCallback(
+    () =>
+      api(`/api/trips/${code}/members`)
+        .then(setData)
+        .catch((err) => setData({ error: err.message, members: [] })),
+    [code],
+  );
+
+  useEffect(() => {
+    load();
+    const timer = setInterval(load, 10_000);
+    return () => clearInterval(timer);
+  }, [load]);
+
+  async function setStatus(member, status) {
+    if (status === 'removed' && !confirm(`Remove ${member.name}? They won't be able to see the album any more.`)) {
+      return;
+    }
+    setBusyId(member.id);
+    try {
+      await api(`/api/trips/${code}/members/${member.id}`, { method: 'POST', body: { status } });
+      await load();
+      onChanged?.();
+      if (status === 'approved') toast(`${member.name} can now see and add photos`, { tone: 'success' });
+    } catch (err) {
+      toast(err.message, { tone: 'error' });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  const members = data?.members ?? [];
+  const pending = members.filter((m) => m.status === 'pending');
+  const approved = members.filter((m) => m.status === 'approved');
+  const others = members.filter((m) => m.status === 'declined' || m.status === 'removed');
+
+  const row = (m, actions) => (
+    <li key={m.id} className="flex items-center gap-3 py-2.5">
+      <Avatar name={m.name} size="md" />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-semibold">{m.name}</p>
+        <p className="text-xs text-zinc-500">
+          {m.status === 'pending' ? `asked ${timeAgo(m.requestedAt)}` : <StatusBadge status={m.status} />}
+        </p>
+      </div>
+      {busyId === m.id ? <Spinner /> : actions}
+    </li>
+  );
+
+  return (
+    <Modal open onClose={onClose} labelledBy="people-title">
+      <div className="flex items-center justify-between">
+        <h2 id="people-title" className="text-lg font-semibold">
+          People
+        </h2>
+        <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close">
+          <X />
+        </Button>
+      </div>
+      <p className="text-sm text-zinc-500 dark:text-zinc-400">Only approved people can see and add photos.</p>
+
+      <div className="-mx-6 mt-4 max-h-[60vh] overflow-y-auto px-6">
+        {!data ? (
+          <div className="flex justify-center py-8">
+            <Spinner className="size-6" />
+          </div>
+        ) : data.error ? (
+          <p className="py-4 text-sm text-rose-600">{data.error}</p>
+        ) : (
+          <>
+            {pending.length > 0 && (
+              <section className="mb-4 rounded-2xl bg-amber-50 px-4 py-2 dark:bg-amber-500/10">
+                <h3 className="pt-2 text-xs font-semibold tracking-wider text-amber-800 uppercase dark:text-amber-300">
+                  Asking to join
+                </h3>
+                <ul className="divide-y divide-amber-200/60 dark:divide-amber-500/20">
+                  {pending.map((m) =>
+                    row(
+                      m,
+                      <div className="flex gap-1.5">
+                        <Button variant="primary" size="sm" onClick={() => setStatus(m, 'approved')}>
+                          <Check /> Approve
+                        </Button>
+                        <Button size="icon-sm" aria-label="Decline" onClick={() => setStatus(m, 'declined')}>
+                          <X />
+                        </Button>
+                      </div>,
+                    ),
+                  )}
+                </ul>
+              </section>
+            )}
+
+            <h3 className="text-xs font-semibold tracking-wider text-zinc-500 uppercase">In this trip</h3>
+            <ul className="divide-y divide-zinc-100 dark:divide-zinc-800">
+              <li className="flex items-center gap-3 py-2.5">
+                <Avatar name={data.ownerName || 'Admin'} size="md" />
+                <p className="flex-1 truncate text-sm font-semibold">{data.ownerName || 'Admin'}</p>
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-600">
+                  <Crown className="size-3.5" /> Owner
+                </span>
+              </li>
+              {approved.map((m) =>
+                row(
+                  m,
+                  <Button variant="ghost" size="sm" onClick={() => setStatus(m, 'removed')}>
+                    Remove
+                  </Button>,
+                ),
+              )}
+            </ul>
+            {approved.length === 0 && pending.length === 0 && (
+              <p className="py-3 text-sm text-zinc-500">
+                Nobody else yet. Tap <b>Invite</b> to send friends the link; they'll show up here to approve.
+              </p>
+            )}
+
+            {others.length > 0 && (
+              <>
+                <h3 className="mt-4 text-xs font-semibold tracking-wider text-zinc-500 uppercase">Not in the trip</h3>
+                <ul className="divide-y divide-zinc-100 dark:divide-zinc-800">
+                  {others.map((m) =>
+                    row(
+                      m,
+                      <Button variant="ghost" size="sm" onClick={() => setStatus(m, 'approved')}>
+                        Let in
+                      </Button>,
+                    ),
+                  )}
+                </ul>
+              </>
+            )}
+          </>
+        )}
+      </div>
+    </Modal>
+  );
+}

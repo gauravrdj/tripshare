@@ -1,15 +1,33 @@
 // Small helpers shared across the app.
 
+// This browser's private key. The server only keeps a hash of it and uses it to
+// recognise "the same phone" (owner / approved member) without accounts.
+export function deviceKey() {
+  let key = localStorage.getItem(DEVICE_KEY);
+  if (!key) {
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    key = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    localStorage.setItem(DEVICE_KEY, key);
+  }
+  return key;
+}
+
 export async function api(path, { method = 'GET', body } = {}) {
+  const adminKey = storage.getAdminKey();
   const res = await fetch(path, {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    headers: {
+      'X-Device-Key': deviceKey(),
+      ...(adminKey ? { 'X-Admin-Key': adminKey } : {}),
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = new Error(data.error || `Request failed (${res.status})`);
     err.status = res.status;
+    err.data = data;
     throw err;
   }
   return data;
@@ -90,17 +108,33 @@ export const isTouch = typeof matchMedia !== 'undefined' && matchMedia('(pointer
 // ---- localStorage ----
 const NAME_KEY = 'tripshare:name';
 const TRIPS_KEY = 'tripshare:trips';
+const DEVICE_KEY = 'tripshare:device';
+const ADMIN_KEY = 'tripshare:admin';
+const REQUESTS_KEY = 'tripshare:requests';
+
+const readJson = (key, fallback) => {
+  try {
+    return JSON.parse(localStorage.getItem(key)) ?? fallback;
+  } catch {
+    return fallback;
+  }
+};
 
 export const storage = {
+  getAdminKey: () => localStorage.getItem(ADMIN_KEY) || '',
+  setAdminKey: (key) => localStorage.setItem(ADMIN_KEY, key),
+  clearAdminKey: () => localStorage.removeItem(ADMIN_KEY),
+  // Trip requests this device has sent: [{ id, tripName }]
+  getRequests: () => readJson(REQUESTS_KEY, []),
+  addRequest(r) {
+    localStorage.setItem(REQUESTS_KEY, JSON.stringify([r, ...storage.getRequests()].slice(0, 10)));
+  },
+  removeRequest(id) {
+    localStorage.setItem(REQUESTS_KEY, JSON.stringify(storage.getRequests().filter((r) => r.id !== id)));
+  },
   getName: () => localStorage.getItem(NAME_KEY) || '',
   setName: (name) => localStorage.setItem(NAME_KEY, name),
-  getTrips() {
-    try {
-      return JSON.parse(localStorage.getItem(TRIPS_KEY)) || [];
-    } catch {
-      return [];
-    }
-  },
+  getTrips: () => readJson(TRIPS_KEY, []),
   rememberTrip(code, name, count) {
     const list = storage.getTrips().filter((t) => t.code !== code);
     list.unshift({ code, name, count, visitedAt: Date.now() });
