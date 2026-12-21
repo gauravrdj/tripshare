@@ -1,0 +1,112 @@
+// Small helpers shared across the app.
+
+export async function api(path, { method = 'GET', body } = {}) {
+  const res = await fetch(path, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || `Request failed (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+export const normalizeCode = (raw) => String(raw ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+export const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export function chunk(arr, size) {
+  const out = [];
+  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+  return out;
+}
+
+// Run async tasks with at most `limit` in flight. Never throws.
+export async function runPool(tasks, limit) {
+  const results = new Array(tasks.length);
+  let next = 0;
+  async function worker() {
+    while (next < tasks.length) {
+      const i = next++;
+      try {
+        results[i] = { ok: true, value: await tasks[i]() };
+      } catch (error) {
+        results[i] = { ok: false, error };
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, worker));
+  return results;
+}
+
+export function formatBytes(n) {
+  if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+export function timeAgo(ms) {
+  if (!ms) return '';
+  const s = Math.round((Date.now() - ms) / 1000);
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}
+
+// Same name → same colour, everywhere. Full class names so Tailwind keeps them.
+const AVATAR_COLORS = [
+  'bg-rose-500',
+  'bg-amber-500',
+  'bg-emerald-500',
+  'bg-sky-500',
+  'bg-violet-500',
+  'bg-teal-500',
+  'bg-orange-500',
+  'bg-fuchsia-500',
+  'bg-indigo-500',
+  'bg-lime-600',
+];
+export function colorFor(name = '') {
+  let h = 0;
+  for (const ch of name) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  return AVATAR_COLORS[h % AVATAR_COLORS.length];
+}
+export const initials = (name = '') =>
+  name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => [...w][0] ?? '')
+    .join('')
+    .toUpperCase() || '?';
+
+export const isTouch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
+
+// ---- localStorage ----
+const NAME_KEY = 'tripshare:name';
+const TRIPS_KEY = 'tripshare:trips';
+
+export const storage = {
+  getName: () => localStorage.getItem(NAME_KEY) || '',
+  setName: (name) => localStorage.setItem(NAME_KEY, name),
+  getTrips() {
+    try {
+      return JSON.parse(localStorage.getItem(TRIPS_KEY)) || [];
+    } catch {
+      return [];
+    }
+  },
+  rememberTrip(code, name, count) {
+    const list = storage.getTrips().filter((t) => t.code !== code);
+    list.unshift({ code, name, count, visitedAt: Date.now() });
+    localStorage.setItem(TRIPS_KEY, JSON.stringify(list.slice(0, 20)));
+  },
+  forgetTrip(code) {
+    localStorage.setItem(TRIPS_KEY, JSON.stringify(storage.getTrips().filter((t) => t.code !== code)));
+  },
+};

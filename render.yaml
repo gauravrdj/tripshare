@@ -1,0 +1,24 @@
+# Render Blueprint: Render reads this to set up the web service.
+# https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: tripshare
+    runtime: node
+    plan: free
+    region: singapore # closest Render region to India
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true # redeploy on every push to GitHub
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: AWS_REGION
+        value: ap-south-1
+      - key: S3_BUCKET
+        value: tripshare-photos
+      # Secret: Render asks you to paste these when you create the service.
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
