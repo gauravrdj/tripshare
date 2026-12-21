@@ -12,6 +12,25 @@ export function deviceKey() {
   return key;
 }
 
+/**
+ * Run once before the app starts: the server keeps this device's key in a
+ * year-long cookie too, and hands it back if the browser lost its saved copy.
+ */
+export async function syncDeviceKey() {
+  const local = localStorage.getItem(DEVICE_KEY);
+  try {
+    const res = await fetch('/api/device', {
+      method: 'POST',
+      headers: local ? { 'X-Device-Key': local } : {},
+      signal: AbortSignal.timeout(8000),
+    });
+    const { deviceKey: key } = await res.json();
+    if (key) localStorage.setItem(DEVICE_KEY, key);
+  } catch {
+    deviceKey(); // offline or server waking up: carry on with the local key
+  }
+}
+
 export async function api(path, { method = 'GET', body } = {}) {
   const adminKey = storage.getAdminKey();
   const res = await fetch(path, {

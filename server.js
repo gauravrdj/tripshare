@@ -246,6 +246,28 @@ async function decideMember(code, memberId, status) {
 
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 
+// Called once when the app opens: agrees on this device's key and (re)sets the
+// year-long cookie. If the page lost its saved key (Safari's 7-day wipe, etc.),
+// the cookie still has it, so friends stay approved and owners stay owners.
+app.post('/api/device', (req, res) => {
+  const fromCookie = access.readCookie(req, access.DEVICE_COOKIE);
+  const fromPage = req.get('x-device-key');
+  const key = access.validDeviceKey(fromCookie)
+    ? fromCookie // the older identity wins
+    : access.validDeviceKey(fromPage)
+      ? fromPage
+      : access.newDeviceKey();
+  res.cookie(access.DEVICE_COOKIE, key, {
+    httpOnly: true, // page scripts can't read it
+    secure: req.secure, // https only once deployed
+    sameSite: 'lax',
+    maxAge: 365 * 24 * 60 * 60 * 1000,
+    path: '/',
+  });
+  res.set('Cache-Control', 'no-store');
+  res.json({ deviceKey: key });
+});
+
 app.get('/api/me', (req, res) => {
   res.json({ admin: access.isAdmin(req), telegram: telegram.enabled });
 });

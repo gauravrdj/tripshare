@@ -47,10 +47,34 @@ export function isAdmin(req) {
   return crypto.timingSafeEqual(sha256(req.get('x-admin-key') ?? ''), sha256(ADMIN_KEY));
 }
 
+// The device key arrives in the X-Device-Key header (saved by the page) and in
+// an HttpOnly cookie (set by the server). The cookie is the backup: Safari wipes
+// page-saved data after 7 days without a visit, but not server-set cookies.
+export const DEVICE_COOKIE = 'ts_device';
 const DEVICE_KEY_RE = /^[A-Za-z0-9_-]{32,64}$/;
+export const validDeviceKey = (key) => typeof key === 'string' && DEVICE_KEY_RE.test(key);
+export const newDeviceKey = () => crypto.randomBytes(32).toString('base64url');
+
+export function readCookie(req, name) {
+  for (const part of (req.get('cookie') ?? '').split(';')) {
+    const [k, ...v] = part.trim().split('=');
+    if (k === name) return decodeURIComponent(v.join('='));
+  }
+  return null;
+}
+
+// Cookie first: it's the longer-lived identity. The header is used when there's
+// no cookie (e.g. cookies blocked), and the two are normally the same anyway.
+export function deviceKeyOf(req) {
+  const cookie = readCookie(req, DEVICE_COOKIE);
+  if (validDeviceKey(cookie)) return cookie;
+  const header = req.get('x-device-key');
+  return validDeviceKey(header) ? header : null;
+}
+
 export function deviceHash(req) {
-  const key = req.get('x-device-key');
-  return key && DEVICE_KEY_RE.test(key) ? sha256(key).toString('hex') : null;
+  const key = deviceKeyOf(req);
+  return key ? sha256(key).toString('hex') : null;
 }
 
 // ---------------------------------------------------------------------------

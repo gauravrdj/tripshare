@@ -116,7 +116,9 @@ the server an IAM role with the same policy instead of access keys.
   approves people under **People** in the trip (you also get a Telegram ping for
   your own trips). Owners can remove people at any time.
 - There are no accounts: each browser keeps a random device key (only its hash is
-  stored). A friend on a new phone, or who cleared their browser, asks again.
+  stored). The server also keeps it in a year-long HttpOnly cookie, so it survives
+  Safari wiping a site's saved data after 7 days without a visit. A friend on a
+  new phone or browser, in a private window, or who cleared cookies, asks again.
 - Requests are rate-limited per IP and per device to stop spam.
 
 ### Telegram setup (optional, ~3 minutes)
