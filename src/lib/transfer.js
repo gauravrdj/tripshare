@@ -30,22 +30,15 @@ async function putJpg(url, blob, headers = {}) {
   if (!res.ok && res.status !== 412) throw new Error(`Storage returned ${res.status}`);
 }
 
-// Make + upload the grid thumbnail (and HEIC preview). Failures are ignored:
-// the original is already safe, and a missing thumb gets filled in later.
-async function uploadDerivatives(file, { thumbUrl, previewUrl }) {
-  if (!thumbUrl && !previewUrl) return;
-  const made = await makeDerivatives(file, { thumb: !!thumbUrl, preview: !!previewUrl, heic: !!previewUrl });
-  await Promise.all([
-    made.thumb && putJpg(thumbUrl, made.thumb).catch(() => {}),
-    made.preview && putJpg(previewUrl, made.preview).catch(() => {}),
-  ]);
-}
-
 /**
- * Upload files to a trip. onProgress gets { done, failed, total, bytesSent, bytesTotal }.
+ * Upload files to a trip.
+ *   onProgress({ done, failed, total, bytesSent, bytesTotal })  - overall
+ *   onItem(index, patch)  - per file; patch has some of:
+ *       status: 'preparing' | 'uploading' | 'done' | 'failed'
+ *       progress (0..1), thumb (object URL of the new thumbnail), error
  * Resolves with { done, failed, lastError }.
  */
-export async function uploadFiles(code, files, uploader, onProgress) {
+export async function uploadFiles(code, files, uploader, { onProgress, onItem } = {}) {
   const total = files.length;
   const bytesTotal = files.reduce((s, f) => s + f.size, 0);
   const sent = new Array(total).fill(0);
@@ -53,7 +46,8 @@ export async function uploadFiles(code, files, uploader, onProgress) {
   let failed = 0;
   let lastError = '';
   const report = () =>
-    onProgress({ done, failed, total, bytesTotal, bytesSent: sent.reduce((a, b) => a + b, 0) });
+    onProgress?.({ done, failed, total, bytesTotal, bytesSent: sent.reduce((a, b) => a + b, 0) });
+  const item = (i, patch) => onItem?.(i, patch);
   report();
 
   for (const [b, batch] of chunk(files, UPLOAD_BATCH).entries()) {
@@ -67,27 +61,46 @@ export async function uploadFiles(code, files, uploader, onProgress) {
     } catch (err) {
       failed += batch.length;
       lastError = err.message;
-      batch.forEach((f, i) => (sent[offset + i] = f.size));
+      batch.forEach((f, i) => {
+        sent[offset + i] = f.size;
+        item(offset + i, { status: 'failed', error: err.message });
+      });
       report();
       continue;
     }
 
     await runPool(
       batch.map((file, i) => async () => {
+        const index = offset + i;
+        const up = uploads[i];
         try {
-          await putWithProgress(uploads[i].url, file, uploads[i].contentType, (n) => {
-            sent[offset + i] = n;
+          // Thumbnail first, so the tile shows the actual photo while it uploads.
+          item(index, { status: 'preparing' });
+          const made =
+            up.thumbUrl || up.previewUrl
+              ? await makeDerivatives(file, { thumb: !!up.thumbUrl, preview: !!up.previewUrl, heic: !!up.previewUrl })
+              : {};
+          if (made.thumb) item(index, { thumb: URL.createObjectURL(made.thumb) });
+
+          item(index, { status: 'uploading', progress: 0 });
+          await putWithProgress(up.url, file, up.contentType, (n) => {
+            sent[index] = n;
+            item(index, { progress: n / file.size });
             report();
           });
+          // Display copies: failures are fine, a missing one gets filled in later.
+          await Promise.all([
+            made.thumb && putJpg(up.thumbUrl, made.thumb).catch(() => {}),
+            made.preview && putJpg(up.previewUrl, made.preview).catch(() => {}),
+          ]);
           done++;
-          sent[offset + i] = file.size;
-          report();
-          await uploadDerivatives(file, uploads[i]);
+          item(index, { status: 'done', progress: 1 });
         } catch (err) {
           failed++;
           lastError = err.message;
+          item(index, { status: 'failed', error: err.message });
         }
-        sent[offset + i] = file.size;
+        sent[index] = file.size;
         report();
       }),
       PARALLEL,

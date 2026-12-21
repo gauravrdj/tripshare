@@ -100,7 +100,9 @@ export function Modal({ open, onClose, children, labelledBy }) {
 // Progress card (uploads / downloads)
 // ---------------------------------------------------------------------------
 
+/** percent = null shows a "working on it" bar with no number. */
 export function ProgressCard({ icon: Icon, title, subtitle, percent }) {
+  const known = percent != null;
   return (
     <div className="pointer-events-auto w-full max-w-md animate-slide-up rounded-2xl bg-white p-4 shadow-xl ring-1 ring-zinc-200 dark:bg-zinc-900 dark:ring-zinc-800">
       <div className="flex items-center gap-3">
@@ -109,15 +111,23 @@ export function ProgressCard({ icon: Icon, title, subtitle, percent }) {
         </div>
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-semibold">{title}</p>
-          {subtitle && <p className="truncate text-xs text-zinc-500 dark:text-zinc-400">{subtitle}</p>}
+          {subtitle && <p className="text-xs text-zinc-500 dark:text-zinc-400">{subtitle}</p>}
         </div>
-        <span className="text-sm font-semibold tabular-nums text-teal-600 dark:text-teal-400">{percent}%</span>
+        {known ? (
+          <span className="text-sm font-semibold tabular-nums text-teal-600 dark:text-teal-400">{percent}%</span>
+        ) : (
+          <Spinner className="size-5 text-teal-600 dark:text-teal-400" />
+        )}
       </div>
       <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
-        <div
-          className="h-full rounded-full bg-linear-to-r from-teal-500 to-sky-500 transition-[width] duration-300"
-          style={{ width: `${percent}%` }}
-        />
+        {known ? (
+          <div
+            className="h-full rounded-full bg-linear-to-r from-teal-500 to-sky-500 transition-[width] duration-300"
+            style={{ width: `${percent}%` }}
+          />
+        ) : (
+          <div className="h-full w-1/3 animate-indeterminate rounded-full bg-linear-to-r from-teal-500 to-sky-500" />
+        )}
       </div>
     </div>
   );

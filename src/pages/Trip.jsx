@@ -8,6 +8,7 @@ import {
   ImagePlus,
   Images,
   RefreshCw,
+  RotateCw,
   Upload,
   User,
   UserPlus,
@@ -15,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import JoinGate from '../components/JoinGate.jsx';
+import UploadTile from '../components/UploadTile.jsx';
 import MembersDialog from '../components/MembersDialog.jsx';
 import { Avatar, Button, ProgressCard, useToast } from '../components/ui.jsx';
 import PhotoTile from '../components/PhotoTile.jsx';
@@ -50,6 +52,8 @@ export default function Trip({ code, navigate }) {
   const [dragging, setDragging] = useState(false);
   const [gate, setGate] = useState(null); // { status, tripName, ownerName } when not approved
   const [showPeople, setShowPeople] = useState(false);
+  const [uploadItems, setUploadItems] = useState([]); // photos on their way up
+  const [preparing, setPreparing] = useState(false); // phone is still handing over picked photos
   const fileInput = useRef(null);
 
   // ---- data ----------------------------------------------------------------
@@ -156,9 +160,91 @@ export default function Trip({ code, navigate }) {
   }
 
   // ---- upload --------------------------------------------------------------
+  // Every picked file shows up at once as a tile at the top of the grid with its
+  // own progress (Waiting → Preparing → 0-100% → ✓, or Retry). Progress events
+  // arrive many times a second, so screen updates are batched per frame.
+
+  const itemsRef = useRef([]);
+  const uploadRef = useRef(null);
+  const frame = useRef(0);
+  const uploading = useRef(false);
+
+  const flush = useCallback(() => {
+    if (frame.current) return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = 0;
+      setUploadItems(itemsRef.current);
+      setUpload(uploadRef.current);
+    });
+  }, []);
+
+  function patchItem(key, patch) {
+    itemsRef.current = itemsRef.current.map((it) => {
+      if (it.key !== key) return it;
+      if (patch.thumb && it.thumb) URL.revokeObjectURL(it.thumb);
+      return { ...it, ...patch };
+    });
+    flush();
+  }
+
+  function keepItems(keep) {
+    for (const it of itemsRef.current) if (!keep(it) && it.thumb) URL.revokeObjectURL(it.thumb);
+    itemsRef.current = itemsRef.current.filter(keep);
+    flush();
+  }
+
+  useEffect(
+    () => () => {
+      cancelAnimationFrame(frame.current);
+      itemsRef.current.forEach((it) => it.thumb && URL.revokeObjectURL(it.thumb));
+    },
+    [],
+  );
+
+  async function runUploads(items, name) {
+    uploading.current = true;
+    // Keep the screen on: a phone that locks itself stops the upload.
+    let wakeLock = null;
+    try {
+      wakeLock = await navigator.wakeLock?.request('screen');
+    } catch {
+      /* not supported */
+    }
+    const keys = items.map((it) => it.key);
+    const result = await uploadFiles(
+      code,
+      items.map((it) => it.file),
+      name,
+      {
+        onProgress: (p) => {
+          uploadRef.current = p;
+          flush();
+        },
+        onItem: (i, patch) => patchItem(keys[i], patch),
+      },
+    );
+    await refresh().catch(() => {});
+    keepItems((it) => it.status !== 'done'); // uploaded ones are now real photos in the grid
+    uploadRef.current = null;
+    flush();
+    wakeLock?.release().catch(() => {});
+    uploading.current = false;
+
+    if (result.failed) {
+      toast(`${plural(result.done, 'photo')} added. ${result.failed} didn't upload: tap Retry on them.`, {
+        tone: 'error',
+        duration: 6000,
+      });
+    } else {
+      toast(`Added ${plural(result.done, 'photo')}`, { tone: 'success' });
+    }
+  }
 
   async function addFiles(fileList) {
-    if (upload) return;
+    if (uploading.current) {
+      toast('Wait for the current upload to finish first.');
+      return;
+    }
     const files = [...fileList].filter((f) => /^(image|video)\//.test(f.type) || /\.(heic|heif)$/i.test(f.name));
     if (files.length === 0) {
       toast('Only photos and videos can be added.', { tone: 'error' });
@@ -167,15 +253,80 @@ export default function Trip({ code, navigate }) {
     const name = await ensureName();
     if (!name) return;
 
-    const result = await uploadFiles(code, files, name, setUpload);
-    await refresh().catch(() => {});
-    setUpload(null);
-    if (result.failed) {
-      toast(`${result.done} added, ${result.failed} failed. ${result.lastError}`, { tone: 'error', duration: 6000 });
-    } else {
-      toast(`Added ${plural(result.done, 'photo')}`, { tone: 'success' });
-    }
+    const items = files.map((file) => {
+      const video = file.type.startsWith('video/');
+      return {
+        key: crypto.randomUUID(),
+        file,
+        kind: video ? 'video' : 'image',
+        thumb: video ? URL.createObjectURL(file) : null,
+        status: 'queued',
+        progress: 0,
+      };
+    });
+    itemsRef.current = [...items, ...itemsRef.current];
+    flush();
+    await runUploads(items, name);
   }
+
+  function retryItems(keys) {
+    if (uploading.current) return;
+    const items = itemsRef.current.filter((it) => keys.includes(it.key));
+    if (items.length === 0) return;
+    items.forEach((it) => patchItem(it.key, { status: 'queued', progress: 0, error: null }));
+    runUploads(items, me || storage.getName() || SOMEONE);
+  }
+  const retryOne = useCallback((key) => retryItems([key]), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const dismissOne = useCallback((key) => keepItems((it) => it.key !== key), []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Leaving mid-upload would stop it, so ask first.
+  const isUploading = !!upload;
+  useEffect(() => {
+    if (!isUploading) return;
+    const warn = (e) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    addEventListener('beforeunload', warn);
+    return () => removeEventListener('beforeunload', warn);
+  }, [isUploading]);
+
+  // "Getting your photos ready": after picking lots of photos the phone copies
+  // them before the page gets them, which can take a while. Show that it's working.
+  const picking = useRef(false);
+  useEffect(() => {
+    let timer;
+    let safety;
+    const back = () => {
+      if (document.hidden || !picking.current) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (!picking.current) return;
+        setPreparing(true);
+        clearTimeout(safety);
+        safety = setTimeout(() => {
+          picking.current = false;
+          setPreparing(false);
+        }, 3 * 60 * 1000);
+      }, 600);
+    };
+    addEventListener('focus', back);
+    document.addEventListener('visibilitychange', back);
+    return () => {
+      clearTimeout(timer);
+      clearTimeout(safety);
+      removeEventListener('focus', back);
+      document.removeEventListener('visibilitychange', back);
+    };
+  }, []);
+
+  const fileInputRef = useCallback((node) => {
+    fileInput.current = node;
+    node?.addEventListener('cancel', () => {
+      picking.current = false;
+      setPreparing(false);
+    });
+  }, []);
 
   // Drag & drop anywhere on the page (desktop)
   const addFilesRef = useRef(addFiles);
@@ -320,6 +471,12 @@ export default function Trip({ code, navigate }) {
   const count = photos?.length ?? 0;
   const uploadPct = upload ? Math.round((upload.bytesSent / Math.max(1, upload.bytesTotal)) * 100) : 0;
   const canManage = trip?.role === 'owner' || trip?.role === 'admin';
+  const failedItems = uploadItems.filter((it) => it.status === 'failed');
+
+  function goHome() {
+    if (upload && !confirm('Photos are still uploading. Leave anyway? The rest will stop uploading.')) return;
+    navigate('/');
+  }
 
   async function downloadZip() {
     try {
@@ -335,7 +492,7 @@ export default function Trip({ code, navigate }) {
       {/* Header */}
       <header className="sticky top-0 z-30 border-b border-zinc-200/70 bg-zinc-50/80 backdrop-blur-xl dark:border-zinc-800/70 dark:bg-zinc-950/80">
         <div className="mx-auto flex max-w-6xl items-center gap-2 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 sm:px-6">
-          <Button variant="ghost" size="icon" onClick={() => navigate('/')} aria-label="All trips">
+          <Button variant="ghost" size="icon" onClick={goHome} aria-label="All trips">
             <ArrowLeft className="size-5!" />
           </Button>
           <div className="min-w-0 flex-1">
@@ -395,12 +552,15 @@ export default function Trip({ code, navigate }) {
             <Button as="label" variant="primary" className="flex-1 sm:flex-none" disabled={!!upload}>
               <ImagePlus /> Add photos
               <input
-                ref={fileInput}
+                ref={fileInputRef}
                 type="file"
                 accept="image/*,video/*"
                 multiple
                 hidden
+                onClick={() => (picking.current = true)}
                 onChange={(e) => {
+                  picking.current = false;
+                  setPreparing(false);
                   addFiles(e.target.files);
                   e.target.value = '';
                 }}
@@ -451,10 +611,13 @@ export default function Trip({ code, navigate }) {
               <div key={i} className="aspect-square animate-pulse rounded-md bg-zinc-200 sm:rounded-xl dark:bg-zinc-800" />
             ))}
           </div>
-        ) : count === 0 ? (
+        ) : count === 0 && uploadItems.length === 0 ? (
           <EmptyState onAdd={() => fileInput.current?.click()} />
         ) : (
           <div className="mt-4 grid grid-cols-3 gap-1 sm:grid-cols-4 sm:gap-2 lg:grid-cols-5 xl:grid-cols-6">
+            {uploadItems.map((it) => (
+              <UploadTile key={it.key} item={it} onRetry={retryOne} onDismiss={dismissOne} />
+            ))}
             {shown.map((p) => (
               <PhotoTile
                 key={`${p.id}:${p.gridKind}`}
@@ -479,13 +642,37 @@ export default function Trip({ code, navigate }) {
             percent={Math.round(((download.ok + download.failed) / download.total) * 100)}
           />
         )}
+        {preparing && !upload && (
+          <ProgressCard
+            icon={ImagePlus}
+            title="Getting your photos ready…"
+            subtitle="Your phone is preparing the photos you picked. With lots of photos this can take a minute."
+            percent={null}
+          />
+        )}
         {upload && (
           <ProgressCard
             icon={Upload}
-            title={`Uploading ${Math.min(upload.done + upload.failed + 1, upload.total)} of ${upload.total}`}
-            subtitle={`${formatBytes(upload.bytesSent)} of ${formatBytes(upload.bytesTotal)}`}
+            title={`Uploading: ${upload.done} of ${plural(upload.total, 'photo')} done`}
+            subtitle={`${formatBytes(upload.bytesSent)} of ${formatBytes(upload.bytesTotal)} · keep this page open`}
             percent={uploadPct}
           />
+        )}
+        {!upload && failedItems.length > 0 && (
+          <div className="pointer-events-auto flex w-full max-w-md animate-slide-up items-center gap-3 rounded-2xl bg-rose-50 p-3 pl-4 text-sm text-rose-800 shadow-xl ring-1 ring-rose-200 dark:bg-rose-950 dark:text-rose-200 dark:ring-rose-900">
+            <span className="flex-1">{plural(failedItems.length, 'photo')} didn't upload.</span>
+            <Button size="sm" variant="primary" onClick={() => retryItems(failedItems.map((it) => it.key))}>
+              <RotateCw /> Retry all
+            </Button>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label="Dismiss"
+              onClick={() => keepItems((it) => it.status !== 'failed')}
+            >
+              <X />
+            </Button>
+          </div>
         )}
         {selecting && (
           <div className="pointer-events-auto flex animate-slide-up items-center gap-1 rounded-full bg-zinc-900 p-1.5 pl-5 text-white shadow-2xl dark:bg-white dark:text-zinc-900">
