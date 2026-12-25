@@ -12,6 +12,7 @@ import {
   Upload,
   Wallet,
   UserPlus,
+  Trash,
   Users,
   X,
 } from 'lucide-react';
@@ -457,6 +458,23 @@ export default function Trip({ code, navigate }) {
   const count = photos?.length ?? 0;
   const uploadPct = upload ? Math.round((upload.bytesSent / Math.max(1, upload.bytesTotal)) * 100) : 0;
   const canManage = trip?.role === 'owner' || trip?.role === 'admin';
+  const isAdmin = trip?.role === 'admin';
+
+  // Admin: remove photos added by mistake (original, thumbnail and preview).
+  async function deletePhotos(list) {
+    if (list.length === 0) return;
+    const what = list.length === 1 ? 'this photo' : `these ${list.length} photos`;
+    if (!confirm(`Delete ${what} for everyone? This can't be undone.`)) return;
+    try {
+      const { deleted } = await api(`/api/trips/${code}/photos/delete`, { method: 'POST', body: { ids: list.map((p) => p.id) } });
+      setSelected(new Set());
+      setViewing(null);
+      await refresh().catch(() => {});
+      toast(`Deleted ${plural(deleted, 'photo')}`, { tone: 'success' });
+    } catch (err) {
+      toast(err.message, { tone: 'error' });
+    }
+  }
   const failedItems = uploadItems.filter((it) => it.status === 'failed');
 
   function goHome() {
@@ -694,6 +712,15 @@ export default function Trip({ code, navigate }) {
             >
               <Download className="size-4" /> Save
             </button>
+            {isAdmin && (
+              <button
+                onClick={() => deletePhotos(selectedPhotos)}
+                aria-label="Delete selected photos"
+                className="inline-flex items-center gap-1.5 rounded-full bg-rose-600 px-3 py-2 text-sm font-semibold text-white transition hover:bg-rose-500"
+              >
+                <Trash className="size-4" /> Delete
+              </button>
+            )}
             <button
               onClick={clearSelection}
               aria-label="Clear selection"
@@ -722,6 +749,7 @@ export default function Trip({ code, navigate }) {
           onNavigate={setViewing}
           onClose={() => setViewing(null)}
           onSave={(p) => startSave([p])}
+          onDelete={isAdmin ? (p) => deletePhotos([p]) : null}
         />
       )}
       {saveList && (
@@ -732,6 +760,12 @@ export default function Trip({ code, navigate }) {
           code={code}
           onClose={() => setShowPeople(false)}
           onChanged={() => refresh().catch(() => {})}
+          isAdmin={isAdmin}
+          eventName={trip?.name ?? ''}
+          onDeleted={() => {
+            toast('Event deleted', { tone: 'success' });
+            navigate('/', { replace: true });
+          }}
         />
       )}
     </div>

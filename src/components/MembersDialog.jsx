@@ -1,14 +1,29 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Crown, X } from 'lucide-react';
+import { Check, Crown, Trash, X } from 'lucide-react';
 import { Avatar, Button, Modal, Spinner, useToast } from './ui.jsx';
 import { StatusBadge } from './RequestCard.jsx';
 import { api, prettyPhone, timeAgo } from '../lib/utils.js';
 
 /** Owner/admin: approve people waiting to join, or remove people. */
-export default function MembersDialog({ code, onClose, onChanged }) {
+export default function MembersDialog({ code, onClose, onChanged, isAdmin, eventName, onDeleted }) {
   const toast = useToast();
   const [data, setData] = useState(null);
   const [busyId, setBusyId] = useState(null);
+  const [confirming, setConfirming] = useState(false);
+  const [typed, setTyped] = useState('');
+  const [deleting, setDeleting] = useState(false);
+
+  async function deleteEvent(e) {
+    e.preventDefault();
+    setDeleting(true);
+    try {
+      await api(`/api/trips/${code}`, { method: 'DELETE', body: { confirm: typed } });
+      onDeleted?.();
+    } catch (err) {
+      toast(err.message, { tone: 'error' });
+      setDeleting(false);
+    }
+  }
 
   const load = useCallback(
     () =>
@@ -143,6 +158,52 @@ export default function MembersDialog({ code, onClose, onChanged }) {
               </>
             )}
           </>
+        )}
+
+        {isAdmin && data && !data.error && (
+          <section className="mt-6 rounded-2xl border border-rose-200 p-4 dark:border-rose-900">
+            {!confirming ? (
+              <div className="flex items-center gap-3">
+                <p className="flex-1 text-sm text-zinc-600 dark:text-zinc-400">
+                  <b className="text-rose-700 dark:text-rose-400">Admin:</b> delete this event, with all its photos and expenses.
+                </p>
+                <Button size="sm" variant="ghost" className="text-rose-600!" onClick={() => setConfirming(true)}>
+                  <Trash /> Delete event
+                </Button>
+              </div>
+            ) : (
+              <form onSubmit={deleteEvent}>
+                <p className="text-sm text-zinc-700 dark:text-zinc-300">
+                  This permanently deletes <b>{eventName}</b> for everyone: every photo, video, receipt, expense and payment.
+                  It can't be undone.
+                </p>
+                <p className="mt-2 text-sm text-zinc-500">
+                  Type the event code <b className="font-mono tracking-wider text-zinc-800 dark:text-zinc-200">{code}</b> to confirm:
+                </p>
+                <div className="mt-2 flex gap-2">
+                  <input
+                    value={typed}
+                    onChange={(e) => setTyped(e.target.value.toUpperCase())}
+                    aria-label="Event code"
+                    autoCapitalize="characters"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="h-10 min-w-0 flex-1 rounded-xl bg-zinc-100 px-3 font-mono tracking-widest uppercase outline-none ring-rose-500 focus:ring-2 dark:bg-zinc-800"
+                  />
+                  <Button
+                    variant="primary"
+                    className="bg-rose-600! hover:bg-rose-500! dark:text-white!"
+                    disabled={deleting || typed.replace(/[^A-Z0-9]/g, '') !== code}
+                  >
+                    {deleting ? <Spinner /> : <Trash />} Delete
+                  </Button>
+                </div>
+                <button type="button" onClick={() => setConfirming(false)} className="mt-2 text-xs text-zinc-500 underline">
+                  Cancel
+                </button>
+              </form>
+            )}
+          </section>
         )}
       </div>
     </Modal>

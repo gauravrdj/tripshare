@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import archiver from 'archiver';
-import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
+import { DeleteObjectsCommand, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { s3, BUCKET, listObjects } from './server/s3.js';
 import * as db from './server/db.js';
@@ -335,7 +335,7 @@ app.get('/api/my-trips', auth.requireUser, handle(async (req, res) => {
   res.json({
     trips: mine,
     requests: requests
-      .filter((r) => r.phone === req.user.phone && (r.status !== 'approved' || Date.now() - r.decidedAt < 7 * 864e5))
+      .filter((r) => r.phone === req.user.phone && r.status !== 'approved')
       .slice(0, 10)
       .map(trips.publicRequest),
   });
@@ -447,6 +447,61 @@ app.get('/api/trips/:code', handle(async (req, res) => {
     memberCount: members.filter((m) => m.status === 'approved').length,
     photos: withUrls,
   });
+}));
+
+// ---------------------------------------------------------------------------
+// Admin: delete photos, delete a whole event
+// ---------------------------------------------------------------------------
+
+/** Delete S3 objects, 1,000 per request (S3's limit). Throws if any fail. */
+async function deleteKeys(keys) {
+  for (let i = 0; i < keys.length; i += 1000) {
+    const res = await s3.send(
+      new DeleteObjectsCommand({
+        Bucket: BUCKET,
+        Delete: { Objects: keys.slice(i, i + 1000).map((Key) => ({ Key })), Quiet: true },
+      }),
+    );
+    if (res.Errors?.length) {
+      throw new Error(`Could not delete ${res.Errors.length} file(s): ${res.Errors[0].Code} ${res.Errors[0].Message ?? ''}`);
+    }
+  }
+}
+
+// Remove photos added by mistake: the original plus its thumbnail and preview.
+app.post('/api/trips/:code/photos/delete', handle(async (req, res) => {
+  const found = await loadTrip(req, res);
+  if (!found) return;
+  if (!req.isAdmin) throw httpError(403, 'Only an admin can delete photos.');
+  const ids = Array.isArray(req.body?.ids) ? [...new Set(req.body.ids.map(String))] : [];
+  if (ids.length === 0 || ids.length > 500) throw httpError(400, 'Pick 1 to 500 photos.');
+  const { code } = found;
+  const existing = new Set((await listPhotos(code)).map((p) => p.id));
+  const toDelete = ids.filter((id) => existing.has(id));
+  await deleteKeys(
+    toDelete.flatMap((id) => [photosPrefix(code) + id, derivedKey(code, 'thumb', id), derivedKey(code, 'preview', id)]),
+  );
+  console.log(`Admin ${req.user.phone} deleted ${toDelete.length} photo(s) from ${code}`);
+  res.json({ deleted: toDelete.length });
+}));
+
+// Delete an event for good: every file in S3 and every record in DynamoDB.
+app.delete('/api/trips/:code', auth.requireAdmin, handle(async (req, res) => {
+  const code = trips.normalizeCode(req.params.code);
+  const trip = code ? await trips.getTrip(code) : null;
+  if (!trip) throw httpError(404, 'No event found with that code.');
+  if (trips.normalizeCode(req.body?.confirm) !== code) throw httpError(400, 'Type the event code to confirm.');
+
+  // Files first (this includes any old trips/<CODE>/trip.json, which would
+  // otherwise bring the event back), then the database records.
+  const files = (await listObjects(`trips/${code}/`)).map((o) => o.Key);
+  await deleteKeys(files);
+  const items = await db.query(`TRIP#${code}`);
+  for (let i = 0; i < items.length; i += 5) {
+    await Promise.all(items.slice(i, i + 5).map((it) => db.remove(it.PK, it.SK)));
+  }
+  console.log(`Admin ${req.user.phone} deleted event ${code} "${trip.name}" (${files.length} files, ${items.length} records)`);
+  res.json({ ok: true, files: files.length, records: items.length });
 }));
 
 // Ask to join a trip (admins are let straight in)

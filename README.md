@@ -116,8 +116,11 @@ the server an IAM role with the same policy instead of access keys.
 - **Everyone logs in with mobile number + password.** Logins last 180 days (an
   HttpOnly cookie). There's no OTP, so a forgotten password is reset by the admin
   on the Admin page, which gives a temporary password to pass on.
-- **Admin:** any number listed in `ADMIN_PHONES`. Admins create trips directly,
-  approve everyone else's trip requests, open every trip and reset passwords.
+- **Admin:** any number listed in `ADMIN_PHONES`. Admins create events directly,
+  approve everyone else's event requests, open every event, reset passwords,
+  **delete photos** added by mistake (viewer, or select several → Delete) and
+  **delete whole events** (People → Delete event, type the code to confirm). Deleting
+  an event removes all its files from S3 and all its records from DynamoDB.
 - **New trips:** anyone else taps *Request trip*. You get a Telegram message with
   ✅ Approve / ❌ Decline (or use the Admin page). On approval the requester
   becomes the trip's **owner**.

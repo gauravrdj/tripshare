@@ -1,10 +1,10 @@
 import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronLeft, ChevronRight, Download, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, Trash, X } from 'lucide-react';
 import { Avatar, Spinner } from './ui.jsx';
 import { timeAgo } from '../lib/utils.js';
 
-export default function Lightbox({ photos, id, onNavigate, onClose, onSave }) {
+export default function Lightbox({ photos, id, onNavigate, onClose, onSave, onDelete }) {
   const index = photos.findIndex((p) => p.id === id);
   const photo = photos[index];
   const prev = index > 0 ? photos[index - 1] : null;
@@ -63,6 +63,16 @@ export default function Lightbox({ photos, id, onNavigate, onClose, onSave }) {
         >
           <Download className="size-4" /> Save
         </button>
+        {onDelete && (
+          <button
+            onClick={() => onDelete(photo)}
+            aria-label="Delete photo"
+            title="Delete photo (admin)"
+            className="rounded-full bg-rose-600 p-2 text-white transition hover:bg-rose-500"
+          >
+            <Trash className="size-4" />
+          </button>
+        )}
       </div>
 
       <div className="relative flex min-h-0 flex-1 items-center justify-center">
