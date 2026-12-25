@@ -23,10 +23,35 @@ const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR',
 export const rupees = (paise) => inr.format(Math.round(paise) / 100).replace(/\.00$/, '');
 export const toRupeeInput = (paise) => String(Math.round(paise) / 100);
 
-// UPI deep link: opens GPay / PhonePe / Paytm with payee and amount filled in.
-export function upiLink({ upiId, name, paise, note }) {
+// UPI payment details as a query string: payee, name, amount, note.
+function upiQuery({ upiId, name, paise, note }) {
   const p = new URLSearchParams({ pa: upiId, pn: name, am: (paise / 100).toFixed(2), cu: 'INR', tn: note.slice(0, 50) });
-  return `upi://pay?${p.toString().replace(/\+/g, '%20')}`;
+  // Spaces as %20 and a plain "@" in the UPI ID: the form UPI apps expect.
+  return p.toString().replace(/\+/g, '%20').replace(/%40/g, '@');
+}
+
+// Generic UPI link: the phone opens its default UPI app, or asks which one.
+export const upiLink = (details) => `upi://pay?${upiQuery(details)}`;
+
+const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent;
+export const isAndroid = /Android/i.test(ua);
+export const isIOS = /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/.test(ua) && 'ontouchend' in globalThis);
+
+// Links that open one specific app, so a default like WhatsApp can't take over.
+// Android: an intent link pinned to the app's package (opens the Play Store if
+// it isn't installed). iPhone: each app's own link scheme.
+const UPI_APPS = [
+  { id: 'gpay', label: 'Google Pay', pkg: 'com.google.android.apps.nbu.paisa.user', ios: 'gpay://upi/pay' },
+  { id: 'phonepe', label: 'PhonePe', pkg: 'com.phonepe.app', ios: 'phonepe://pay' },
+  { id: 'paytm', label: 'Paytm', pkg: 'net.one97.paytm', ios: 'paytmmp://pay' },
+];
+
+export function upiAppLinks(details) {
+  const q = upiQuery(details);
+  return UPI_APPS.map((app) => ({
+    ...app,
+    href: isAndroid ? `intent://pay?${q}#Intent;scheme=upi;package=${app.pkg};end` : isIOS ? `${app.ios}?${q}` : `upi://pay?${q}`,
+  }));
 }
 
 // Shows a phone number as +91 98765 43210

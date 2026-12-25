@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { ArrowRight, Banknote, CircleCheck, Smartphone, X } from 'lucide-react';
-import { Avatar, Button, Modal, Spinner } from './ui.jsx';
-import { api, isTouch, rupees, toRupeeInput, upiLink } from '../lib/utils.js';
+import { ArrowRight, Banknote, CircleCheck, Copy, QrCode, Smartphone, X } from 'lucide-react';
+import { Avatar, Button, Modal, Spinner, useToast } from './ui.jsx';
+import { api, isTouch, rupees, toRupeeInput, upiAppLinks, upiLink } from '../lib/utils.js';
 
 /**
  * Settle a debt: pay through any UPI app (link on phones, QR code on laptops),
@@ -12,11 +12,24 @@ export default function PayDialog({ code, tripName, from, to, amountPaise, me, o
   const [amount, setAmount] = useState(toRupeeInput(amountPaise));
   const [method, setMethod] = useState(to.upiId ? 'upi' : 'cash');
   const [qr, setQr] = useState(null);
+  const [showQr, setShowQr] = useState(!isTouch);
+  const toast = useToast();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const iPay = from.phone === me;
   const paise = Math.round(Number(amount) * 100) || 0;
-  const link = to.upiId && paise > 0 ? upiLink({ upiId: to.upiId, name: to.name, paise, note: `Trip Paglus ${tripName}` }) : null;
+  const details = { upiId: to.upiId, name: to.name, paise, note: `Trip Paglus ${tripName}` };
+  const link = to.upiId && paise > 0 ? upiLink(details) : null;
+  const apps = link ? upiAppLinks(details) : [];
+
+  async function copyUpi() {
+    try {
+      await navigator.clipboard.writeText(to.upiId);
+      toast(`UPI ID copied. Pay ${rupees(paise)} in any UPI app.`, { tone: 'success' });
+    } catch {
+      prompt('Copy this UPI ID:', to.upiId);
+    }
+  }
 
   useEffect(() => {
     if (!link || !iPay) return setQr(null);
@@ -79,18 +92,49 @@ export default function PayDialog({ code, tripName, from, to, amountPaise, me, o
               <p className="text-sm text-zinc-500">
                 UPI ID: <b className="text-zinc-800 dark:text-zinc-200">{to.upiId}</b>
               </p>
-              {isTouch ? (
-                <Button as="a" href={link} variant="primary" size="lg" className="mt-3 w-full" disabled={!link}>
-                  <Smartphone /> Pay {paise ? rupees(paise) : ''} with a UPI app
-                </Button>
-              ) : (
+              <button
+                type="button"
+                onClick={copyUpi}
+                className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-teal-600 dark:text-teal-400"
+              >
+                <Copy className="size-3.5" /> Copy UPI ID
+              </button>
+
+              {isTouch && (
+                <>
+                  <p className="mt-3 text-xs font-semibold text-zinc-500">Pay {paise ? rupees(paise) : ''} with</p>
+                  <div className="mt-2 grid grid-cols-3 gap-2">
+                    {apps.map((a) => (
+                      <Button key={a.id} as="a" href={a.href} variant="primary" size="sm" className="w-full">
+                        {a.label}
+                      </Button>
+                    ))}
+                  </div>
+                  <a href={link} className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-zinc-600 underline dark:text-zinc-300">
+                    <Smartphone className="size-3.5" /> Other UPI app
+                  </a>
+                </>
+              )}
+
+              {showQr ? (
                 qr && (
                   <>
                     <img src={qr} alt="UPI QR code" className="mx-auto mt-3 size-44 rounded-xl bg-white p-2" />
                     <p className="mt-2 text-xs text-zinc-500">Scan with GPay, PhonePe, Paytm or any UPI app.</p>
                   </>
                 )
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowQr(true)}
+                  className="mt-3 flex w-full items-center justify-center gap-1 text-xs text-zinc-500"
+                >
+                  <QrCode className="size-3.5" /> Show QR code
+                </button>
               )}
+              <p className="mt-2 text-[11px] text-zinc-400">
+                If an app won't open or refuses the payment, copy the UPI ID and pay from inside the app.
+              </p>
               <p className="mt-3 text-xs text-zinc-500">After paying, come back and tap the button below.</p>
             </>
           ) : (
