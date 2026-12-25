@@ -43,7 +43,7 @@ function proportional(total, weights) {
 export function computeSplit(amount, type, input, allowed) {
   const check = (phones) => {
     if (phones.length === 0) throw fail('Pick at least one person to split with.');
-    for (const p of phones) if (!allowed.has(p)) throw fail('Everyone in the split must be in this trip.');
+    for (const p of phones) if (!allowed.has(p)) throw fail('Everyone in the split must be in this event.');
   };
 
   if (type === 'equal') {

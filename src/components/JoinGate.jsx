@@ -12,7 +12,7 @@ export default function JoinGate({ code, gate, onRefresh, navigate }) {
   const { user } = useSession();
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
-  const owner = gate.ownerName || 'the trip owner';
+  const owner = gate.ownerName || 'the event owner';
   const pending = gate.status === 'pending';
 
   // While waiting, check every few seconds; the album opens by itself once approved.
@@ -23,7 +23,7 @@ export default function JoinGate({ code, gate, onRefresh, navigate }) {
   }, [pending, onRefresh]);
 
   useEffect(() => {
-    document.title = `${gate.tripName ?? 'Trip'} · TripShare`;
+    document.title = `${gate.tripName ?? 'Event'} · Trip Paglus`;
   }, [gate.tripName]);
 
   async function ask(e) {
@@ -47,12 +47,12 @@ export default function JoinGate({ code, gate, onRefresh, navigate }) {
       ? 'Request declined'
       : `Join "${gate.tripName}"`;
   const text = pending
-    ? `${owner} needs to approve you. This page opens the album by itself as soon as they do. You can also close it and come back later.`
+    ? `${owner} needs to approve you. This page opens the event by itself as soon as they do. You can also close it and come back later.`
     : gate.status === 'declined'
       ? `${owner} declined your request. If that was a mistake, ask again.`
       : gate.status === 'removed'
-        ? `You were removed from this trip. Ask ${owner} to let you back in.`
-        : `This album is private. Ask ${owner} to let you in, and you'll be able to see and add photos and expenses.`;
+        ? `You were removed from this event. Ask ${owner} to let you back in.`
+        : `This event is private. Ask ${owner} to let you in, and you'll be able to see and add photos and expenses.`;
 
   return (
     <div className="relative flex min-h-dvh items-center justify-center overflow-hidden p-5">

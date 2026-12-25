@@ -16,7 +16,7 @@ export default function PayDialog({ code, tripName, from, to, amountPaise, me, o
   const [error, setError] = useState('');
   const iPay = from.phone === me;
   const paise = Math.round(Number(amount) * 100) || 0;
-  const link = to.upiId && paise > 0 ? upiLink({ upiId: to.upiId, name: to.name, paise, note: `TripShare ${tripName}` }) : null;
+  const link = to.upiId && paise > 0 ? upiLink({ upiId: to.upiId, name: to.name, paise, note: `Trip Paglus ${tripName}` }) : null;
 
   useEffect(() => {
     if (!link || !iPay) return setQr(null);

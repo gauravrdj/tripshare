@@ -136,7 +136,7 @@ export function requestJoin(code, user) {
     if (existing?.status === 'approved' || existing?.status === 'pending') return { member: existing, isNew: false };
     const pending = (await getMembers(code)).filter((m) => m.status === 'pending').length;
     if (pending >= MAX_PENDING_PER_TRIP) {
-      throw Object.assign(new Error('Too many people are waiting to join this trip.'), { status: 429 });
+      throw Object.assign(new Error('Too many people are waiting to join this event.'), { status: 429 });
     }
     const member = { phone: user.phone, name: user.name, status: 'pending', requestedAt: Date.now(), decidedAt: null };
     await putMember(code, member);
@@ -204,10 +204,10 @@ const MAX_PENDING_TOTAL = 30;
 export async function createRequest({ tripName, user }) {
   const pending = (await listRequests()).filter((r) => r.status === 'pending');
   if (pending.filter((r) => r.phone === user.phone).length >= MAX_PENDING_PER_USER) {
-    throw Object.assign(new Error('You already have trips waiting for approval.'), { status: 429 });
+    throw Object.assign(new Error('You already have events waiting for approval.'), { status: 429 });
   }
   if (pending.length >= MAX_PENDING_TOTAL) {
-    throw Object.assign(new Error('Too many trips are waiting for approval. Try again later.'), { status: 429 });
+    throw Object.assign(new Error('Too many events are waiting for approval. Try again later.'), { status: 429 });
   }
   const id = crypto.randomBytes(6).toString('hex');
   const r = { PK: REQ_PK, SK: reqSK(id), id, tripName, phone: user.phone, name: user.name, status: 'pending', createdAt: Date.now() };

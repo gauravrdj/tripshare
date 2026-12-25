@@ -93,7 +93,7 @@ export default function Profile({ navigate }) {
               className={inputCls}
             />
             <span className="mt-1.5 block text-xs text-zinc-500">
-              Friends in your trips see it, and can pay what they owe you in one tap with GPay, PhonePe or Paytm.
+              Friends in your events see it, and can pay what they owe you in one tap with GPay, PhonePe or Paytm.
             </span>
           </label>
           <Button variant="primary" className="mt-4" disabled={saving}>

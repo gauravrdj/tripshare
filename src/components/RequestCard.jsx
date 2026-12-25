@@ -17,7 +17,7 @@ export function StatusBadge({ status }) {
   );
 }
 
-/** A request to create a trip, with Approve / Decline when it's pending. */
+/** A request to create an event, with Approve / Decline when it's pending. */
 export default function RequestCard({ request: r, busy, onDecide }) {
   return (
     <div className="flex items-start gap-3 rounded-2xl bg-white p-4 ring-1 ring-zinc-200 dark:bg-zinc-900 dark:ring-zinc-800">

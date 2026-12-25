@@ -1,8 +1,14 @@
-# TripShare
+# Trip Paglus
 
-Shared photo albums for trips. Each trip gets an 8-character code; anyone with the
-code (or the invite link) can add photos and videos, and save all of them to their
-phone's gallery in one go. Everything is stored in AWS S3.
+Shared photos and expenses for any get-together: trips, dinners, parties, flatmates.
+Each **event** gets an 8-character code and invite link. Approved members add photos
+and videos, save them all to their phone's gallery in one go, and split the bills
+Splitwise-style with one-tap UPI payments. Photos live in AWS S3, everything else in
+DynamoDB.
+
+> In the code and database an event is still called a "trip" (`/t/CODE` links,
+> `TRIP#` keys, `server/trips.js`). Only the wording people see changed, so no data
+> had to move.
 
 ## How it works
 

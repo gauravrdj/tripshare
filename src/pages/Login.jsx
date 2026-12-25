@@ -46,9 +46,9 @@ export default function Login() {
           <div className="flex size-14 items-center justify-center rounded-2xl bg-teal-600 text-white shadow-lg shadow-teal-600/30">
             <Camera className="size-7" />
           </div>
-          <h1 className="mt-4 text-2xl font-extrabold tracking-tight">TripShare</h1>
+          <h1 className="mt-4 text-2xl font-extrabold tracking-tight">Trip Paglus</h1>
           <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-            {invited ? "You've been invited to a trip album. Log in or create an account to join." : 'Trip photos and shared expenses, in one place.'}
+            {invited ? "You've been invited to an event. Log in or create an account to join." : 'Photos and shared expenses for trips, dinners and get-togethers.'}
           </p>
         </div>
 

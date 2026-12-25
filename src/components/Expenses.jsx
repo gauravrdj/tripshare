@@ -129,7 +129,7 @@ export default function Expenses({ code, tripName }) {
       {/* Summary */}
       <section className="mt-4 rounded-3xl bg-linear-to-br from-teal-600 to-sky-600 p-5 text-white shadow-lg shadow-teal-700/20">
         <p className="text-sm text-teal-50">
-          {!inSplit ? "You're not part of this trip's split" : myBalance > 0 ? 'You are owed' : myBalance < 0 ? 'You owe' : 'Your balance'}
+          {!inSplit ? "You're not part of this event's split" : myBalance > 0 ? 'You are owed' : myBalance < 0 ? 'You owe' : 'Your balance'}
         </p>
         <p className="mt-1 text-4xl font-extrabold tabular-nums">
           {inSplit ? (myBalance === 0 ? 'Settled up ✓' : rupees(Math.abs(myBalance))) : '—'}

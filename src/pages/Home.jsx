@@ -8,7 +8,7 @@ import { inputCls } from './Login.jsx';
 const STATUS_TEXT = {
   pending: 'Waiting for approval',
   declined: 'Request declined',
-  removed: 'Removed from trip',
+  removed: 'Removed from event',
 };
 
 export default function Home({ navigate }) {
@@ -38,7 +38,7 @@ export default function Home({ navigate }) {
   }, [load, waiting]);
 
   useEffect(() => {
-    document.title = 'TripShare';
+    document.title = 'Trip Paglus';
   }, []);
 
   async function create(e) {
@@ -65,7 +65,7 @@ export default function Home({ navigate }) {
   function join(e) {
     e.preventDefault();
     if (code.length !== 8) {
-      setError('Trip codes are 8 letters and numbers.');
+      setError('Event codes are 8 letters and numbers.');
       return;
     }
     navigate(`/t/${code}`);
@@ -82,7 +82,7 @@ export default function Home({ navigate }) {
           <div className="flex size-10 items-center justify-center rounded-2xl bg-teal-600 text-white shadow-lg shadow-teal-600/30">
             <Camera className="size-5" />
           </div>
-          <span className="flex-1 text-lg font-bold tracking-tight">TripShare</span>
+          <span className="flex-1 text-lg font-bold tracking-tight">Trip Paglus</span>
           {user.admin && (
             <Button size="sm" onClick={() => navigate('/admin')}>
               <ShieldCheck /> Admin
@@ -97,19 +97,19 @@ export default function Home({ navigate }) {
           Hi {user.name.split(' ')[0]} 👋
         </h1>
         <p className="mt-2 text-pretty text-zinc-600 dark:text-zinc-400">
-          Share trip photos and split the bills with your friends.
+          Share photos and split the bills for trips, dinners and every get-together.
         </p>
 
-        {/* Your trips */}
+        {/* Your events */}
         <section className="mt-6">
-          <h2 className="mb-3 px-1 text-sm font-semibold tracking-wider text-zinc-500 uppercase">Your trips</h2>
+          <h2 className="mb-3 px-1 text-sm font-semibold tracking-wider text-zinc-500 uppercase">Your events</h2>
           {data === null ? (
             <div className="flex justify-center py-6">
               <Spinner className="size-5" />
             </div>
           ) : data.trips.length === 0 ? (
             <p className="rounded-3xl border border-dashed border-zinc-300 p-5 text-sm text-zinc-500 dark:border-zinc-700">
-              No trips yet. Start one below, or join with a code a friend sent you.
+              No events yet. Start one below, or join with a code a friend sent you.
             </p>
           ) : (
             <ul className="divide-y divide-zinc-200/70 overflow-hidden rounded-3xl bg-white ring-1 ring-zinc-200/80 dark:divide-zinc-800 dark:bg-zinc-900 dark:ring-zinc-800">
@@ -149,22 +149,22 @@ export default function Home({ navigate }) {
         {/* Start / join */}
         <section className="mt-6 rounded-3xl bg-white/80 p-5 shadow-xl shadow-zinc-900/5 ring-1 ring-zinc-200/80 backdrop-blur dark:bg-zinc-900/80 dark:ring-zinc-800">
           <h2 className="flex items-center gap-2 font-semibold">
-            <Sparkles className="size-4 text-teal-600 dark:text-teal-400" /> Start a new trip
+            <Sparkles className="size-4 text-teal-600 dark:text-teal-400" /> Start a new event
           </h2>
-          {!user.admin && <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">New trips are approved by the app's admin.</p>}
+          {!user.admin && <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">New events are approved by the app's admin.</p>}
           <form onSubmit={create} className="mt-3 flex flex-col gap-2.5 sm:flex-row">
             <input
               value={tripName}
               onChange={(e) => setTripName(e.target.value)}
-              placeholder="e.g. Goa 2026"
-              aria-label="Trip name"
+              placeholder="e.g. Goa trip, Friday dinner"
+              aria-label="Event name"
               maxLength={80}
               required
               className={`${inputCls} sm:flex-1`}
             />
             <Button variant="primary" size="lg" disabled={creating}>
               {creating ? <Spinner /> : user.admin ? <ImagePlus /> : <Send />}
-              {user.admin ? 'Create trip' : 'Request trip'}
+              {user.admin ? 'Create event' : 'Request event'}
             </Button>
           </form>
 
@@ -177,7 +177,7 @@ export default function Home({ navigate }) {
                     <p className="truncate font-semibold">{r.tripName}</p>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400">
                       {r.status === 'pending' && 'Waiting for the admin to approve…'}
-                      {r.status === 'approved' && 'Approved! Your trip is ready.'}
+                      {r.status === 'approved' && 'Approved! Your event is ready.'}
                       {r.status === 'declined' && 'Not approved.'}
                     </p>
                   </div>
@@ -203,8 +203,8 @@ export default function Home({ navigate }) {
                 setCode(normalizeCode(e.target.value).slice(0, 8));
                 setError('');
               }}
-              placeholder="TRIP CODE"
-              aria-label="Trip code"
+              placeholder="EVENT CODE"
+              aria-label="Event code"
               autoComplete="off"
               autoCapitalize="characters"
               spellCheck={false}

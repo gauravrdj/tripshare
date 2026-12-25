@@ -25,7 +25,7 @@ export default function MembersDialog({ code, onClose, onChanged }) {
   }, [load]);
 
   async function setStatus(member, status) {
-    if (status === 'removed' && !confirm(`Remove ${member.name}? They won't be able to see the album any more.`)) {
+    if (status === 'removed' && !confirm(`Remove ${member.name}? They won't be able to see this event any more.`)) {
       return;
     }
     setBusyId(member.phone);
@@ -103,7 +103,7 @@ export default function MembersDialog({ code, onClose, onChanged }) {
               </section>
             )}
 
-            <h3 className="text-xs font-semibold tracking-wider text-zinc-500 uppercase">In this trip</h3>
+            <h3 className="text-xs font-semibold tracking-wider text-zinc-500 uppercase">In this event</h3>
             <ul className="divide-y divide-zinc-100 dark:divide-zinc-800">
               <li className="flex items-center gap-3 py-2.5">
                 <Avatar name={data.ownerName || 'Admin'} size="md" />
@@ -129,7 +129,7 @@ export default function MembersDialog({ code, onClose, onChanged }) {
 
             {others.length > 0 && (
               <>
-                <h3 className="mt-4 text-xs font-semibold tracking-wider text-zinc-500 uppercase">Not in the trip</h3>
+                <h3 className="mt-4 text-xs font-semibold tracking-wider text-zinc-500 uppercase">Not in the event</h3>
                 <ul className="divide-y divide-zinc-100 dark:divide-zinc-800">
                   {others.map((m) =>
                     row(

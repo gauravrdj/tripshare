@@ -84,7 +84,7 @@ export default function Admin({ navigate }) {
             <div className="mt-5 flex items-center gap-3 rounded-2xl bg-linear-to-br from-teal-600 to-sky-600 p-4 text-white">
               <ShieldCheck className="size-6 shrink-0" />
               <p className="text-sm">
-                <b>You're an admin.</b> You create trips directly, approve everyone else's, and can open every trip.
+                <b>You're an admin.</b> You create events directly, approve everyone else's, and can open every event.
               </p>
             </div>
 
@@ -104,13 +104,13 @@ export default function Admin({ navigate }) {
             </div>
 
             <h2 className="mt-8 mb-3 flex items-center gap-2 text-sm font-semibold tracking-wider text-zinc-500 uppercase">
-              Trip requests {pending.length > 0 && <span className="rounded-full bg-amber-500 px-2 text-white">{pending.length}</span>}
+              Event requests {pending.length > 0 && <span className="rounded-full bg-amber-500 px-2 text-white">{pending.length}</span>}
             </h2>
             {requests === null ? (
               <Spinner className="size-5" />
             ) : pending.length === 0 ? (
               <div className="flex items-center gap-3 rounded-2xl border border-dashed border-zinc-300 p-5 text-sm text-zinc-500 dark:border-zinc-700">
-                <Inbox className="size-5" /> No trip requests waiting.
+                <Inbox className="size-5" /> No event requests waiting.
               </div>
             ) : (
               <div className="space-y-3">
@@ -152,7 +152,7 @@ export default function Admin({ navigate }) {
                     aria-label="Copy"
                     onClick={() =>
                       navigator.clipboard
-                        ?.writeText(`Your new TripShare password: ${resetResult.tempPassword}`)
+                        ?.writeText(`Your new Trip Paglus password: ${resetResult.tempPassword}`)
                         .then(() => toast('Copied', { tone: 'success' }))
                     }
                   >

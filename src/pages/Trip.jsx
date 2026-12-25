@@ -120,7 +120,7 @@ export default function Trip({ code, navigate }) {
   }, [code, refresh, handleLoadError]);
 
   useEffect(() => {
-    document.title = trip ? `${trip.name} · TripShare` : 'TripShare';
+    document.title = trip ? `${trip.name} · Trip Paglus` : 'Trip Paglus';
   }, [trip]);
 
   // Quietly make thumbnails/previews for photos that don't have them yet.
@@ -395,7 +395,7 @@ export default function Trip({ code, navigate }) {
 
   async function invite() {
     const url = `${location.origin}/t/${code}`;
-    const text = `Add your photos to "${trip?.name}" on TripShare. Trip code: ${code}`;
+    const text = `Join "${trip?.name}" on Trip Paglus to share photos and split expenses. Event code: ${code}`;
     if (isTouch && navigator.share) {
       try {
         await navigator.share({ title: trip?.name, text, url });
@@ -415,7 +415,7 @@ export default function Trip({ code, navigate }) {
   async function copyCode() {
     try {
       await navigator.clipboard.writeText(code);
-      toast('Trip code copied', { tone: 'success' });
+      toast('Event code copied', { tone: 'success' });
     } catch {
       /* ignore */
     }
@@ -430,7 +430,7 @@ export default function Trip({ code, navigate }) {
           <div className="mx-auto flex size-16 items-center justify-center rounded-3xl bg-zinc-200 text-zinc-500 dark:bg-zinc-800">
             <ImageOff className="size-8" />
           </div>
-          <h1 className="mt-5 text-xl font-bold">No trip with that code</h1>
+          <h1 className="mt-5 text-xl font-bold">No event with that code</h1>
           <p className="mt-2 text-zinc-500">
             We couldn't find <span className="font-mono font-semibold tracking-wider">{code}</span>. Check the code
             with whoever invited you.
@@ -478,7 +478,7 @@ export default function Trip({ code, navigate }) {
       {/* Header */}
       <header className="sticky top-0 z-30 border-b border-zinc-200/70 bg-zinc-50/80 backdrop-blur-xl dark:border-zinc-800/70 dark:bg-zinc-950/80">
         <div className="mx-auto flex max-w-6xl items-center gap-2 px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 sm:px-6">
-          <Button variant="ghost" size="icon" onClick={goHome} aria-label="All trips">
+          <Button variant="ghost" size="icon" onClick={goHome} aria-label="All events">
             <ArrowLeft className="size-5!" />
           </Button>
           <div className="min-w-0 flex-1">
@@ -546,7 +546,7 @@ export default function Trip({ code, navigate }) {
             className="group flex items-center gap-4 rounded-2xl bg-linear-to-br from-teal-600 to-sky-600 px-5 py-3 text-left text-white shadow-lg shadow-teal-700/20 transition active:scale-[0.99]"
           >
             <div>
-              <div className="text-[11px] font-semibold tracking-wider text-teal-100 uppercase">Trip code</div>
+              <div className="text-[11px] font-semibold tracking-wider text-teal-100 uppercase">Event code</div>
               <div className="font-mono text-xl font-bold tracking-[0.25em]">{code}</div>
             </div>
             <Copy className="ml-auto size-5 opacity-70 transition group-hover:opacity-100" />
@@ -710,7 +710,7 @@ export default function Trip({ code, navigate }) {
         <div className="pointer-events-none fixed inset-0 z-50 flex animate-fade-in items-center justify-center bg-teal-600/15 p-6 backdrop-blur-sm">
           <div className="flex h-full w-full flex-col items-center justify-center rounded-3xl border-4 border-dashed border-teal-500 text-teal-700 dark:text-teal-300">
             <ImagePlus className="size-12" />
-            <p className="mt-3 text-xl font-bold">Drop to add to {trip?.name ?? 'this trip'}</p>
+            <p className="mt-3 text-xl font-bold">Drop to add to {trip?.name ?? 'this event'}</p>
           </div>
         </div>
       )}

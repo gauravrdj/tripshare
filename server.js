@@ -207,7 +207,7 @@ async function loadTrip(req, res, need = 'view') {
   const code = trips.normalizeCode(req.params.code);
   const trip = code ? await trips.getTrip(code) : null;
   if (!trip) {
-    res.status(404).json({ error: 'No trip found with that code.' });
+    res.status(404).json({ error: 'No event found with that code.' });
     return null;
   }
   const member = await trips.getMember(code, req.user.phone);
@@ -215,7 +215,7 @@ async function loadTrip(req, res, need = 'view') {
   const allowed = need === 'manage' ? trips.canManage(role) : trips.canView(role);
   if (!allowed) {
     res.status(403).json({
-      error: need === 'manage' ? 'Only the trip owner can do that.' : 'You need to be approved to see this trip.',
+      error: need === 'manage' ? 'Only the event owner can do that.' : 'You need to be approved to see this event.',
       status: role,
       tripName: trip.name,
       ownerName: trip.ownerName ?? null,
@@ -242,7 +242,7 @@ async function decideTripRequest(id, approve) {
     telegram.settle(
       r.tgMessageId,
       approve
-        ? `✅ Approved: <b>${what}</b> for ${who}\nTrip code: <code>${r.tripCode}</code>`
+        ? `✅ Approved: <b>${what}</b> for ${who}\nEvent code: <code>${r.tripCode}</code>`
         : `❌ Declined: <b>${what}</b> requested by ${who}`,
     );
   }
@@ -348,7 +348,7 @@ app.get('/api/my-trips', auth.requireUser, handle(async (req, res) => {
 // Admin creates a trip directly (and owns it)
 app.post('/api/trips', auth.requireAdmin, handle(async (req, res) => {
   const name = cleanText(req.body?.name, 80);
-  if (!name) throw httpError(400, 'Give the trip a name.');
+  if (!name) throw httpError(400, 'Give the event a name.');
   const code = await trips.createTrip({ name, owner: { phone: req.user.phone, name: req.user.name } });
   res.status(201).json({ code, name });
 }));
@@ -356,17 +356,17 @@ app.post('/api/trips', auth.requireAdmin, handle(async (req, res) => {
 // Everyone else asks the admin to create a trip
 app.post('/api/trip-requests', auth.requireUser, rateLimit({ windowMs: 60 * 60 * 1000, max: 5 }), handle(async (req, res) => {
   const tripName = cleanText(req.body?.tripName, 80);
-  if (!tripName) throw httpError(400, 'Enter a trip name.');
+  if (!tripName) throw httpError(400, 'Enter an event name.');
   if (!auth.adminConfigured) throw httpError(503, 'This app has no admin set up yet.');
   const r = await trips.createRequest({ tripName, user: req.user });
   const messageId = await telegram.notify(
-    `🆕 <b>New trip request</b>\n${telegram.escapeHtml(r.name)} (${r.phone}) wants to start <b>${telegram.escapeHtml(tripName)}</b>`,
+    `🆕 <b>New event request</b>\n${telegram.escapeHtml(r.name)} (${r.phone}) wants to start <b>${telegram.escapeHtml(tripName)}</b>`,
     [
       [
         { text: '✅ Approve', callback_data: `tr:a:${r.id}` },
         { text: '❌ Decline', callback_data: `tr:d:${r.id}` },
       ],
-      ...linkButton('Open in TripShare', tripRequestLink(r.id)),
+      ...linkButton('Open in Trip Paglus', tripRequestLink(r.id)),
     ],
   );
   if (messageId) await trips.updateRequest(r.id, { tgMessageId: messageId });
@@ -453,7 +453,7 @@ app.get('/api/trips/:code', handle(async (req, res) => {
 app.post('/api/trips/:code/join', auth.requireUser, rateLimit({ windowMs: 60 * 60 * 1000, max: 20 }), handle(async (req, res) => {
   const code = trips.normalizeCode(req.params.code);
   const trip = code ? await trips.getTrip(code) : null;
-  if (!trip) throw httpError(404, 'No trip found with that code.');
+  if (!trip) throw httpError(404, 'No event found with that code.');
   const existing = await trips.getMember(code, req.user.phone);
   if (existing?.status === 'approved' || trip.ownerPhone === req.user.phone) return res.json({ status: 'approved' });
 
@@ -567,7 +567,7 @@ app.get('/api/trips/:code/download.zip', handle(async (req, res) => {
     return res.status(403).send('This download link has expired. Go back and tap ZIP again.');
   }
   const trip = await trips.getTrip(code);
-  if (!trip) return res.status(404).send('Trip not found.');
+  if (!trip) return res.status(404).send('Event not found.');
   const photos = await listPhotos(code);
 
   const safeName = trip.name.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || code;
@@ -675,7 +675,7 @@ async function readExpense(req, code, existing) {
     Object.keys(existing.split).forEach((p) => people.add(p));
   }
   const paidBy = String(b.paidBy ?? '');
-  if (!people.has(paidBy)) throw httpError(400, 'The person who paid must be in this trip.');
+  if (!people.has(paidBy)) throw httpError(400, 'The person who paid must be in this event.');
   const splitType = money.SPLIT_TYPES.includes(b.splitType) ? b.splitType : 'equal';
   const split = money.computeSplit(amountPaise, splitType, b.splitInput, people);
 
@@ -693,7 +693,7 @@ app.post('/api/trips/:code/expenses', handle(async (req, res) => {
   if (!found) return;
   const { code } = found;
   const { expenses } = await trips.tripItems(code);
-  if (expenses.length >= MAX_EXPENSES_PER_TRIP) throw httpError(400, 'This trip has too many expenses.');
+  if (expenses.length >= MAX_EXPENSES_PER_TRIP) throw httpError(400, 'This event has too many expenses.');
   const data = await readExpense(req, code);
   const id = trips.newId();
   const item = { PK: `TRIP#${code}`, SK: `EXP#${id}`, id, ...data, createdBy: req.user.phone, createdAt: Date.now() };
@@ -705,7 +705,7 @@ async function loadExpense(found, id, user) {
   const e = await db.get(`TRIP#${found.code}`, `EXP#${id}`);
   if (!e) throw httpError(404, 'Expense not found.');
   const mayEdit = e.createdBy === user.phone || e.paidBy === user.phone || trips.canManage(found.role);
-  if (!mayEdit) throw httpError(403, 'Only the person who added or paid it (or the trip owner) can change this.');
+  if (!mayEdit) throw httpError(403, 'Only the person who added or paid it (or the event owner) can change this.');
   return e;
 }
 
@@ -739,7 +739,7 @@ app.post('/api/trips/:code/payments', handle(async (req, res) => {
   const from = String(req.body?.from ?? '');
   const to = String(req.body?.to ?? '');
   const amountPaise = money.toPaise(req.body?.amount);
-  if (!known.has(from) || !known.has(to) || from === to) throw httpError(400, 'Pick two different people in this trip.');
+  if (!known.has(from) || !known.has(to) || from === to) throw httpError(400, 'Pick two different people in this event.');
   if (!amountPaise) throw httpError(400, 'Enter an amount.');
   if (req.user.phone !== from && req.user.phone !== to && !trips.canManage(role)) {
     throw httpError(403, 'You can only record payments you made or received.');
@@ -769,7 +769,7 @@ app.delete('/api/trips/:code/payments/:id', handle(async (req, res) => {
   if (!p) throw httpError(404, 'Payment not found.');
   const me = req.user.phone;
   if (![p.createdBy, p.from, p.to].includes(me) && !trips.canManage(found.role)) {
-    throw httpError(403, 'Only the people in this payment (or the trip owner) can remove it.');
+    throw httpError(403, 'Only the people in this payment (or the event owner) can remove it.');
   }
   await db.remove(p.PK, p.SK);
   res.json({ ok: true });
@@ -789,7 +789,7 @@ app.post('/api/telegram/webhook', async (req, res) => {
     if (update.message?.text?.startsWith('/start')) {
       await telegram.reply(
         update.message.chat.id,
-        `👋 This is your TripShare bot.\nYour chat ID is <code>${update.message.chat.id}</code>\n` +
+        `👋 This is your Trip Paglus bot.\nYour chat ID is <code>${update.message.chat.id}</code>\n` +
           `Set it as <b>TELEGRAM_CHAT_ID</b> to get approval requests here.`,
       );
       return;
@@ -848,7 +848,7 @@ app.use((err, req, res, next) => {
 
 httpServer.on('error', (err) => {
   if (err.code !== 'EADDRINUSE') throw err;
-  console.error(`\nPort ${PORT} is already in use. Is TripShare already running in another terminal?\n`);
+  console.error(`\nPort ${PORT} is already in use. Is Trip Paglus already running in another terminal?\n`);
   process.exit(1);
 });
 
@@ -863,8 +863,8 @@ try {
 }
 
 httpServer.listen(PORT, async () => {
-  console.log(`TripShare running at http://localhost:${PORT}${DEV ? ' (dev mode)' : ''}`);
-  if (!auth.adminConfigured) console.warn('⚠  ADMIN_PHONES is not set: nobody is admin, so nobody can approve new trips.');
+  console.log(`Trip Paglus running at http://localhost:${PORT}${DEV ? ' (dev mode)' : ''}`);
+  if (!auth.adminConfigured) console.warn('⚠  ADMIN_PHONES is not set: nobody is admin, so nobody can approve new events.');
   if (!secretConfigured) console.warn('⚠  APP_SECRET is not set: approval/ZIP links stop working after each restart.');
   if (telegram.hasToken && PUBLIC_URL.startsWith('https://')) {
     const ok = await telegram.setWebhook(`${PUBLIC_URL}/api/telegram/webhook`, TELEGRAM_SECRET);
