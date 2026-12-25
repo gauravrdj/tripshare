@@ -10,7 +10,7 @@ import {
   RefreshCw,
   RotateCw,
   Upload,
-  User,
+  Wallet,
   UserPlus,
   Users,
   X,
@@ -22,7 +22,8 @@ import { Avatar, Button, ProgressCard, useToast } from '../components/ui.jsx';
 import PhotoTile from '../components/PhotoTile.jsx';
 import Lightbox from '../components/Lightbox.jsx';
 import SaveDialog from '../components/SaveDialog.jsx';
-import NameDialog from '../components/NameDialog.jsx';
+import Expenses from '../components/Expenses.jsx';
+import { useSession } from '../App.jsx';
 import {
   canShareFiles,
   downloadFiles,
@@ -30,7 +31,7 @@ import {
   needsDerivatives,
   uploadFiles,
 } from '../lib/transfer.js';
-import { api, formatBytes, isTouch, plural, storage } from '../lib/utils.js';
+import { api, formatBytes, isTouch, plural } from '../lib/utils.js';
 
 const REFRESH_MS = 20_000; // look for friends' new photos this often
 const SOMEONE = 'Someone';
@@ -47,8 +48,9 @@ export default function Trip({ code, navigate }) {
   const [upload, setUpload] = useState(null); // upload progress
   const [download, setDownload] = useState(null); // download progress
   const [saveList, setSaveList] = useState(null); // photos for the save dialog
-  const [namePrompt, setNamePrompt] = useState(null); // { initial, resolve }
-  const [me, setMe] = useState(storage.getName);
+  const { user } = useSession();
+  const me = user.name;
+  const [tab, setTab] = useState(() => (location.hash === '#expenses' ? 'expenses' : 'photos'));
   const [dragging, setDragging] = useState(false);
   const [gate, setGate] = useState(null); // { status, tripName, ownerName } when not approved
   const [showPeople, setShowPeople] = useState(false);
@@ -70,12 +72,12 @@ export default function Trip({ code, navigate }) {
       role: data.role,
       ownerName: data.ownerName,
       pendingCount: data.pendingCount,
+      memberCount: data.memberCount,
     });
     if (data.pendingCount > lastPending.current) {
       toast(`${plural(data.pendingCount, 'person is', 'people are')} asking to join. Tap People to approve.`);
     }
     lastPending.current = data.pendingCount;
-    storage.rememberTrip(data.code, data.name, data.photos.length);
     // Grid image: the small thumb when there is one, else the HEIC preview, else the original.
     // Keep a tile's first URL so it never re-downloads; `url` stays fresh for saving.
     setPhotos((prev) => {
@@ -94,7 +96,6 @@ export default function Trip({ code, navigate }) {
   const handleLoadError = useCallback(
     (err, { quiet = false } = {}) => {
       if (err.status === 404) {
-        storage.forgetTrip(code);
         setNotFound(true);
       } else if (err.status === 403) {
         setGate(err.data);
@@ -144,20 +145,6 @@ export default function Trip({ code, navigate }) {
     () => (photos ?? []).filter((p) => !filter || (p.uploader || SOMEONE) === filter).reverse(),
     [photos, filter],
   );
-
-  // ---- name ----------------------------------------------------------------
-
-  const askName = (initial = '') => new Promise((resolve) => setNamePrompt({ initial, resolve }));
-  const ensureName = async () => me || (await askName());
-
-  function finishName(name) {
-    if (name) {
-      storage.setName(name);
-      setMe(name);
-    }
-    namePrompt.resolve(name);
-    setNamePrompt(null);
-  }
 
   // ---- upload --------------------------------------------------------------
   // Every picked file shows up at once as a tile at the top of the grid with its
@@ -250,8 +237,7 @@ export default function Trip({ code, navigate }) {
       toast('Only photos and videos can be added.', { tone: 'error' });
       return;
     }
-    const name = await ensureName();
-    if (!name) return;
+    const name = me;
 
     const items = files.map((file) => {
       const video = file.type.startsWith('video/');
@@ -274,7 +260,7 @@ export default function Trip({ code, navigate }) {
     const items = itemsRef.current.filter((it) => keys.includes(it.key));
     if (items.length === 0) return;
     items.forEach((it) => patchItem(it.key, { status: 'queued', progress: 0, error: null }));
-    runUploads(items, me || storage.getName() || SOMEONE);
+    runUploads(items, me);
   }
   const retryOne = useCallback((key) => retryItems([key]), []); // eslint-disable-line react-hooks/exhaustive-deps
   const dismissOne = useCallback((key) => keepItems((it) => it.key !== key), []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -502,7 +488,7 @@ export default function Trip({ code, navigate }) {
               <div className="h-5 w-40 animate-pulse rounded bg-zinc-200 dark:bg-zinc-800" />
             )}
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              {photos ? `${plural(count, 'photo')} · ${plural(people.length, 'person', 'people')}` : 'Loading…'}
+              {photos ? `${plural(count, 'photo')} · ${plural(trip?.memberCount ?? 0, 'member')}` : 'Loading…'}
             </p>
           </div>
           {canManage && (
@@ -519,22 +505,40 @@ export default function Trip({ code, navigate }) {
             <UserPlus /> Invite
           </Button>
           <button
-            onClick={() => askName(me)}
-            title={me ? `You're ${me} (tap to change)` : 'Set your name'}
+            onClick={() => navigate('/profile')}
+            title={`You're ${me}`}
             className="ml-1 rounded-full ring-teal-500 transition hover:ring-2"
           >
-            {me ? (
-              <Avatar name={me} size="md" />
-            ) : (
-              <span className="flex size-9 items-center justify-center rounded-full bg-zinc-200 text-zinc-500 dark:bg-zinc-800">
-                <User className="size-5" />
-              </span>
-            )}
+            <Avatar name={me} size="md" />
           </button>
+        </div>
+        {/* Photos | Expenses */}
+        <div className="mx-auto flex max-w-6xl gap-1 px-3 pb-2 sm:px-6">
+          {[
+            ['photos', Images, 'Photos'],
+            ['expenses', Wallet, 'Expenses'],
+          ].map(([key, Icon, label]) => (
+            <button
+              key={key}
+              onClick={() => {
+                setTab(key);
+                history.replaceState(null, '', key === 'expenses' ? '#expenses' : location.pathname);
+              }}
+              className={`inline-flex flex-1 items-center justify-center gap-2 rounded-xl py-2 text-sm font-semibold transition sm:flex-none sm:px-5 ${
+                tab === key
+                  ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-900'
+                  : 'text-zinc-600 hover:bg-zinc-200/70 dark:text-zinc-400 dark:hover:bg-zinc-800'
+              }`}
+            >
+              <Icon className="size-4" /> {label}
+            </button>
+          ))}
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-3 sm:px-6">
+      {tab === 'expenses' && <Expenses code={code} tripName={trip?.name ?? ''} />}
+
+      <main className={`mx-auto max-w-6xl px-3 sm:px-6 ${tab === 'photos' ? '' : 'hidden'}`}>
         {/* Code + actions */}
         <section className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center">
           <button
@@ -674,7 +678,7 @@ export default function Trip({ code, navigate }) {
             </Button>
           </div>
         )}
-        {selecting && (
+        {selecting && tab === 'photos' && (
           <div className="pointer-events-auto flex animate-slide-up items-center gap-1 rounded-full bg-zinc-900 p-1.5 pl-5 text-white shadow-2xl dark:bg-white dark:text-zinc-900">
             <span className="pr-2 text-sm font-semibold tabular-nums">{selected.size} selected</span>
             <button
@@ -723,7 +727,6 @@ export default function Trip({ code, navigate }) {
       {saveList && (
         <SaveDialog list={saveList} onClose={() => setSaveList(null)} onDownloadInstead={downloadAsFiles} />
       )}
-      {namePrompt && <NameDialog initial={namePrompt.initial} onDone={finishName} />}
       {showPeople && (
         <MembersDialog
           code={code}

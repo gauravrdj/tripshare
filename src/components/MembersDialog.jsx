@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Check, Crown, X } from 'lucide-react';
 import { Avatar, Button, Modal, Spinner, useToast } from './ui.jsx';
 import { StatusBadge } from './RequestCard.jsx';
-import { api, timeAgo } from '../lib/utils.js';
+import { api, prettyPhone, timeAgo } from '../lib/utils.js';
 
 /** Owner/admin: approve people waiting to join, or remove people. */
 export default function MembersDialog({ code, onClose, onChanged }) {
@@ -28,9 +28,9 @@ export default function MembersDialog({ code, onClose, onChanged }) {
     if (status === 'removed' && !confirm(`Remove ${member.name}? They won't be able to see the album any more.`)) {
       return;
     }
-    setBusyId(member.id);
+    setBusyId(member.phone);
     try {
-      await api(`/api/trips/${code}/members/${member.id}`, { method: 'POST', body: { status } });
+      await api(`/api/trips/${code}/members/${encodeURIComponent(member.phone)}`, { method: 'POST', body: { status } });
       await load();
       onChanged?.();
       if (status === 'approved') toast(`${member.name} can now see and add photos`, { tone: 'success' });
@@ -43,19 +43,19 @@ export default function MembersDialog({ code, onClose, onChanged }) {
 
   const members = data?.members ?? [];
   const pending = members.filter((m) => m.status === 'pending');
-  const approved = members.filter((m) => m.status === 'approved');
+  const approved = members.filter((m) => m.status === 'approved' && !m.owner);
   const others = members.filter((m) => m.status === 'declined' || m.status === 'removed');
 
   const row = (m, actions) => (
-    <li key={m.id} className="flex items-center gap-3 py-2.5">
+    <li key={m.phone} className="flex items-center gap-3 py-2.5">
       <Avatar name={m.name} size="md" />
       <div className="min-w-0 flex-1">
         <p className="truncate text-sm font-semibold">{m.name}</p>
         <p className="text-xs text-zinc-500">
-          {m.status === 'pending' ? `asked ${timeAgo(m.requestedAt)}` : <StatusBadge status={m.status} />}
+          {prettyPhone(m.phone)} · {m.status === 'pending' ? `asked ${timeAgo(m.requestedAt)}` : <StatusBadge status={m.status} />}
         </p>
       </div>
-      {busyId === m.id ? <Spinner /> : actions}
+      {busyId === m.phone ? <Spinner /> : actions}
     </li>
   );
 

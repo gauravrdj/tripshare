@@ -55,7 +55,8 @@ phone's gallery in one go. Everything is stored in AWS S3.
 ```sh
 npm install
 
-npm run demo       # try it without AWS: fake local S3, http://localhost:3000
+npm run demo       # try it without AWS: fake local S3 + DynamoDB, http://localhost:3000
+                   # (sign up with 9999999999 to be the demo admin)
 npm run dev        # develop against your real bucket (.env), with hot reload
 npm run build      # build the React app into dist/
 npm start          # production: serves dist/ + the API on PORT
@@ -104,56 +105,77 @@ the server an IAM role with the same policy instead of access keys.
 - To clean up automatically, add an S3 **lifecycle rule** on the `trips/` prefix
   that moves photos to a cheaper storage class or deletes them after, say, a year.
 
-## Who can do what (approvals)
+## Accounts and who can do what
 
-- **Admin (you):** open `<site>/admin?key=<ADMIN_KEY>` once on each of your own
-  devices. Admin devices create trips directly, can open every trip, and approve
-  everyone else's trip requests. Never share this link.
-- **New trips:** anyone else taps *Request album*. You get a Telegram message with
-  ✅ Approve / ❌ Decline (or see it on the Admin page). On approval the trip is
-  created and the requester becomes its **owner**.
-- **Joining:** a trip link alone shows nothing but *Ask to join*. The owner
-  approves people under **People** in the trip (you also get a Telegram ping for
-  your own trips). Owners can remove people at any time.
-- There are no accounts: each browser keeps a random device key (only its hash is
-  stored). The server also keeps it in a year-long HttpOnly cookie, so it survives
-  Safari wiping a site's saved data after 7 days without a visit. A friend on a
-  new phone or browser, in a private window, or who cleared cookies, asks again.
-- Requests are rate-limited per IP and per device to stop spam.
+- **Everyone logs in with mobile number + password.** Logins last 180 days (an
+  HttpOnly cookie). There's no OTP, so a forgotten password is reset by the admin
+  on the Admin page, which gives a temporary password to pass on.
+- **Admin:** any number listed in `ADMIN_PHONES`. Admins create trips directly,
+  approve everyone else's trip requests, open every trip and reset passwords.
+- **New trips:** anyone else taps *Request trip*. You get a Telegram message with
+  ✅ Approve / ❌ Decline (or use the Admin page). On approval the requester
+  becomes the trip's **owner**.
+- **Joining:** a trip link asks you to log in, then *Ask to join*. The owner
+  approves people under **People** (you also get a Telegram ping for your own
+  trips). Owners can remove people at any time.
+
+## Expenses (Splitwise)
+
+Each trip has an **Expenses** tab:
+
+- Add an expense: what, amount, who paid, date, category (food, travel, stay,
+  activities, shopping, other) and an optional receipt photo (stored in S3).
+- Split it **equally**, by **exact amounts**, by **percent** or by **shares**.
+  Money is kept in whole paise, so splits always add up exactly.
+- **Balances** show who's owed and who owes; **Settle up** lists the fewest
+  payments that square everyone up.
+- **Pay via UPI:** add your UPI ID in your profile. Friends who owe you get a
+  *Pay* button that opens GPay/PhonePe/Paytm with your ID and the amount filled
+  in (a QR code on laptops). They then tap *I've paid* to record it.
+- Whoever added or paid for an expense, or the trip owner, can edit or delete it.
+
+## Data
+
+- **DynamoDB** (table `tripshare`, created by the app on first start) holds
+  users, login sessions, trips, members, trip requests, expenses and payments.
+  Its provisioned capacity (10 + 5 units) is inside DynamoDB's always-free tier.
+- **S3** holds photos, thumbnails/previews and receipt photos.
+- Trips made before the database existed (only a `trip.json` in S3) are brought
+  over automatically the first time they're opened. They have no owner, so the
+  admin manages them, and friends ask to join again.
 
 ### Telegram setup (optional, ~3 minutes)
 
 1. In Telegram, message **@BotFather** → `/newbot` → pick a name → copy the token.
 2. Put it in `.env` as `TELEGRAM_BOT_TOKEN=…`, open your new bot and tap **Start**.
 3. Run `npm run telegram` and copy the `TELEGRAM_CHAT_ID=…` line it prints into `.env`.
-4. Add the same three values (`ADMIN_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`)
-   on Render. The Approve buttons need the https site, so they work once deployed;
-   locally, approve from the Admin page.
+4. Add the same values on Render. The Approve buttons need the https site, so they
+   work once deployed; locally, approve from the Admin page.
 
 ## Security notes
 
-- Photos are private to approved people: the API only hands out (short-lived)
-  photo links to the owner, approved members and the admin.
+- Passwords are stored as scrypt hashes; sessions as SHA-256 hashes of a random
+  token kept in an HttpOnly, SameSite cookie. 5 wrong passwords lock a number for
+  15 minutes, and sign-ups/logins are rate-limited per IP.
+- Photos, receipts and expenses are only visible to the trip's approved members
+  (and admins), through short-lived S3 links.
+- People in the same trip can see each other's names, phone numbers and UPI IDs.
 - No one can delete photos through the app; delete them from the S3 console if needed.
-- Keep `.env` (AWS keys, `ADMIN_KEY`, bot token) out of git; it's in `.gitignore`.
+- Keep `.env` (AWS keys, `ADMIN_KEY`/`APP_SECRET`, bot token) out of git; it's in `.gitignore`.
 
 ## Project layout
 
 ```
-server.js                   Express API (create trip, list, upload URLs, ZIP) + serves the app
-demo.js                     runs everything against a fake local S3 (npm run demo)
-index.html, vite.config.js  Vite entry + config
-src/
-  App.jsx                   picks the page from the URL (/ or /t/CODE)
-  pages/Home.jsx            create / join / your trips
-  pages/Trip.jsx            the album: upload, grid, people filter, select, save
-  components/PhotoTile.jsx  one photo in the grid
-  components/Lightbox.jsx   full-screen viewer (swipe / arrow keys)
-  components/SaveDialog.jsx phone save-to-gallery flow (share sheet, in batches)
-  components/NameDialog.jsx asks for your name once
-  components/ui.jsx         Button, Avatar, Modal, Toast, ProgressCard
-  lib/transfer.js           uploads to / downloads from S3
-  lib/utils.js              API helper, localStorage, small utilities
-aws/cors.json               bucket CORS rules
-aws/iam-policy.json         least-privilege policy for the server
+server.js                     routes: accounts, trips, photos, expenses, Telegram
+server/db.js                  DynamoDB table + helpers (creates the table)
+server/auth.js                phone + password accounts, sessions, admins
+server/trips.js               trips, members, trip requests (+ old-trip import)
+server/expenses.js            split maths, balances, settle-up
+server/s3.js, sign.js, telegram.js
+demo.js                       fake local S3 + DynamoDB (npm run demo)
+src/pages/                    Login, Home, Trip, Profile, Admin, Approve
+src/components/Expenses.jsx   the Expenses tab (balances, settle up, list)
+src/components/ExpenseDialog.jsx, PayDialog.jsx, categories.jsx
+src/components/               photo grid, uploads, lightbox, dialogs, UI kit
+aws/cors.json, iam-policy.json
 ```

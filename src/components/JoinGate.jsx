@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, Ban, Clock, Lock, Send } from 'lucide-react';
 import { Button, Spinner } from './ui.jsx';
-import { api, storage } from '../lib/utils.js';
+import { useSession } from '../App.jsx';
+import { api } from '../lib/utils.js';
 
 /**
  * Shown instead of the album until the trip owner approves this device.
  * gate: { status: 'none' | 'pending' | 'declined' | 'removed', tripName, ownerName }
  */
 export default function JoinGate({ code, gate, onRefresh, navigate }) {
-  const [name, setName] = useState(storage.getName);
+  const { user } = useSession();
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const owner = gate.ownerName || 'the trip owner';
@@ -27,13 +28,10 @@ export default function JoinGate({ code, gate, onRefresh, navigate }) {
 
   async function ask(e) {
     e.preventDefault();
-    const trimmed = name.trim();
-    if (!trimmed) return;
     setSending(true);
     setError('');
     try {
-      storage.setName(trimmed);
-      await api(`/api/trips/${code}/join`, { method: 'POST', body: { name: trimmed } });
+      await api(`/api/trips/${code}/join`, { method: 'POST' });
       await onRefresh();
     } catch (err) {
       setError(err.message);
@@ -54,7 +52,7 @@ export default function JoinGate({ code, gate, onRefresh, navigate }) {
       ? `${owner} declined your request. If that was a mistake, ask again.`
       : gate.status === 'removed'
         ? `You were removed from this trip. Ask ${owner} to let you back in.`
-        : `This album is private. Ask ${owner} to let you in, and you'll be able to see and add photos.`;
+        : `This album is private. Ask ${owner} to let you in, and you'll be able to see and add photos and expenses.`;
 
   return (
     <div className="relative flex min-h-dvh items-center justify-center overflow-hidden p-5">
@@ -79,16 +77,8 @@ export default function JoinGate({ code, gate, onRefresh, navigate }) {
           </div>
         ) : (
           <form onSubmit={ask} className="mt-6 space-y-2.5 text-left">
-            <input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Your name"
-              aria-label="Your name"
-              maxLength={40}
-              required
-              className="h-12 w-full rounded-2xl bg-zinc-100 px-4 text-base outline-none ring-teal-500 transition placeholder:text-zinc-400 focus:bg-white focus:ring-2 dark:bg-zinc-800 dark:focus:bg-zinc-900"
-            />
-            <Button variant="primary" size="lg" className="w-full" disabled={sending || !name.trim()}>
+            <p className="text-center text-xs text-zinc-500">You'll ask as <b>{user.name}</b>.</p>
+            <Button variant="primary" size="lg" className="w-full" disabled={sending}>
               {sending ? <Spinner /> : <Send />} {gate.status === 'none' ? 'Ask to join' : 'Ask again'}
             </Button>
             {error && <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}

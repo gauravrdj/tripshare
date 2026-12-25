@@ -1,6 +1,6 @@
 import { Check, X } from 'lucide-react';
 import { Avatar, Button, Spinner } from './ui.jsx';
-import { timeAgo } from '../lib/utils.js';
+import { prettyPhone, timeAgo } from '../lib/utils.js';
 
 const BADGES = {
   pending: 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300',
@@ -24,7 +24,8 @@ export default function RequestCard({ request: r, busy, onDecide }) {
       <Avatar name={r.name} size="md" />
       <div className="min-w-0 flex-1">
         <p className="text-sm">
-          <span className="font-semibold">{r.name}</span> wants to start
+          <span className="font-semibold">{r.name}</span>
+          {r.phone && <span className="text-zinc-500"> · {prettyPhone(r.phone)}</span>} wants to start
         </p>
         <p className="truncate text-base font-bold">{r.tripName}</p>
         <div className="mt-1 flex items-center gap-2 text-xs text-zinc-500">

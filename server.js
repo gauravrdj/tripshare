@@ -9,7 +9,11 @@ import archiver from 'archiver';
 import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { s3, BUCKET, listObjects } from './server/s3.js';
-import * as access from './server/access.js';
+import * as db from './server/db.js';
+import * as auth from './server/auth.js';
+import * as trips from './server/trips.js';
+import * as money from './server/expenses.js';
+import { sign, verify, secretConfigured } from './server/sign.js';
 import * as telegram from './server/telegram.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -31,6 +35,7 @@ const ZIP_LINK_TTL = 10 * 60; // seconds a ZIP download link stays valid
 const MAX_FILES_PER_REQUEST = 50;
 const MAX_FILE_BYTES = 1024 * 1024 * 1024; // 1 GB (long videos)
 const MAX_DERIVATIVES_PER_REQUEST = 40;
+const MAX_EXPENSES_PER_TRIP = 2000;
 
 const EXT_BY_TYPE = {
   'image/jpeg': 'jpg',
@@ -52,20 +57,19 @@ const VIDEO_EXTS = new Set(['mp4', 'mov', 'webm', '3gp', 'm4v']);
 const HEIC_EXTS = new Set(['heic', 'heif']);
 
 // ---------------------------------------------------------------------------
-// Photo storage layout
+// Photo storage layout (S3)
 //   trips/<CODE>/photos/<ts>.<rand>.<who>.<ext>  the original files, never modified
 //   trips/<CODE>/thumbs/<photo id>.jpg           small JPG for the grid (all images)
-//   trips/<CODE>/previews/<photo id>.jpg         full-size JPG for viewing (HEIC only,
-//                                                 since most browsers can't show HEIC)
+//   trips/<CODE>/previews/<photo id>.jpg         full-size JPG for viewing (HEIC only)
+//   trips/<CODE>/receipts/<id>.jpg               expense receipt photos
 // <who> is the uploader's name in base64url, so any language survives.
-// Thumbs/previews are made in the browser and are only for display; downloads,
-// "save to gallery" and the ZIP always use the original.
-// (Trip info, members and approvals: see server/access.js.)
+// Trips, people and expenses live in DynamoDB (server/db.js).
 // ---------------------------------------------------------------------------
 
 const photosPrefix = (code) => `trips/${code}/photos/`;
 const derivedPrefix = (code, kind) => `trips/${code}/${kind === 'thumb' ? 'thumbs' : 'previews'}/`;
 const derivedKey = (code, kind, id) => `${derivedPrefix(code, kind)}${id}.jpg`;
+const receiptPrefix = (code) => `trips/${code}/receipts/`;
 
 function parsePhotoFile(file) {
   // <ts>.<rand>.<who>.<ext>  (<who> may be empty)
@@ -112,7 +116,6 @@ async function listPhotos(code) {
   return photos;
 }
 
-// Photo ids that already have a thumb (or preview).
 async function listDerivedIds(code, kind) {
   const prefix = derivedPrefix(code, kind);
   return new Set((await listObjects(prefix)).map((o) => o.Key.slice(prefix.length).replace(/\.jpg$/, '')));
@@ -129,22 +132,22 @@ function viewUrl(key) {
   });
 }
 
-// Presigned PUT for a thumb/preview JPG. With onlyIfMissing, S3 refuses to
-// overwrite one that already exists (used when filling in missing ones later).
-function derivedUploadUrl(code, kind, id, { onlyIfMissing = false } = {}) {
+function uploadUrl(key, contentType, { onlyIfMissing = false } = {}) {
   return getSignedUrl(
     s3,
     new PutObjectCommand({
       Bucket: BUCKET,
-      Key: derivedKey(code, kind, id),
-      ContentType: 'image/jpeg',
+      Key: key,
+      ContentType: contentType,
       ...(onlyIfMissing ? { IfNoneMatch: '*' } : {}),
     }),
     { expiresIn: UPLOAD_URL_TTL },
   );
 }
 
-const cleanName = (v, max) => String(v ?? '').trim().replace(/\s+/g, ' ').slice(0, max);
+const derivedUploadUrl = (code, kind, id, opts) => uploadUrl(derivedKey(code, kind, id), 'image/jpeg', opts);
+const cleanText = (v, max) => String(v ?? '').trim().replace(/\s+/g, ' ').slice(0, max);
+const httpError = (status, message) => Object.assign(new Error(message), { status });
 
 // ---------------------------------------------------------------------------
 // App + small helpers
@@ -152,8 +155,25 @@ const cleanName = (v, max) => String(v ?? '').trim().replace(/\s+/g, ' ').slice(
 
 const app = express();
 const httpServer = http.createServer(app);
-app.set('trust proxy', 1); // Render sits behind a proxy; needed for real client IPs
+app.set('trust proxy', 1); // Render sits behind a proxy; needed for real client IPs and https
 app.use(express.json({ limit: '200kb' }));
+
+// Requests that change something must come from this site (defence in depth on
+// top of the SameSite cookie). Telegram's webhook is checked by its own secret.
+app.use('/api', (req, res, next) => {
+  if (req.method === 'GET' || req.path === '/telegram/webhook') return next();
+  const origin = req.get('origin');
+  if (origin) {
+    try {
+      if (new URL(origin).host !== req.get('host')) return res.status(403).json({ error: 'Bad origin.' });
+    } catch {
+      return res.status(403).json({ error: 'Bad origin.' });
+    }
+  }
+  next();
+});
+
+app.use('/api', auth.attachUser);
 
 // Tiny in-memory rate limiter (per IP), to stop someone spamming requests.
 function rateLimit({ windowMs, max }) {
@@ -168,53 +188,54 @@ function rateLimit({ windowMs, max }) {
   };
 }
 
-function requireAdmin(req, res, next) {
-  if (access.isAdmin(req)) return next();
-  res.status(403).json({ error: 'Admins only.' });
-}
-
-function requireDevice(req, res, next) {
-  req.deviceHash = access.deviceHash(req);
-  if (req.deviceHash) return next();
-  res.status(400).json({ error: 'Missing device key. Reload the page.' });
-}
+// Errors thrown with a .status become that response.
+const handle = (fn) => (req, res, next) =>
+  Promise.resolve(fn(req, res, next)).catch((err) => {
+    if (err.status && err.status < 500) return res.status(err.status).json({ error: err.message });
+    next(err);
+  });
 
 /**
- * Loads the trip and checks the caller's role. need: 'view' | 'manage'.
- * On failure it answers (404/403 with the caller's status) and resolves null.
+ * Loads the trip and the caller's role. need: 'view' | 'manage'.
+ * Answers 401 / 404 / 403 itself and resolves null when not allowed.
  */
 async function loadTrip(req, res, need = 'view') {
-  const code = access.normalizeCode(req.params.code);
-  const trip = code ? await access.getTrip(code) : null;
+  if (!req.user) {
+    res.status(401).json({ error: 'Please log in.' });
+    return null;
+  }
+  const code = trips.normalizeCode(req.params.code);
+  const trip = code ? await trips.getTrip(code) : null;
   if (!trip) {
     res.status(404).json({ error: 'No trip found with that code.' });
     return null;
   }
-  const who = await access.roleIn(req, code, trip);
-  const allowed = need === 'manage' ? access.canManage(who.role) : access.canView(who.role);
+  const member = await trips.getMember(code, req.user.phone);
+  const role = trips.roleOf({ user: req.user, isAdmin: req.isAdmin, trip, member });
+  const allowed = need === 'manage' ? trips.canManage(role) : trips.canView(role);
   if (!allowed) {
     res.status(403).json({
       error: need === 'manage' ? 'Only the trip owner can do that.' : 'You need to be approved to see this trip.',
-      status: who.role,
+      status: role,
       tripName: trip.name,
-      ownerName: trip.owner?.name ?? null,
+      ownerName: trip.ownerName ?? null,
     });
     return null;
   }
-  return { code, trip, who };
+  return { code, trip, role, member };
 }
 
 // Links in Telegram messages must be https, so only add them once deployed.
 const linkButton = (text, url) => (PUBLIC_URL.startsWith('https://') ? [[{ text, url }]] : []);
-const tripRequestLink = (id) => `${PUBLIC_URL}/approve/${id}?sig=${access.sign(`request:${id}`)}`;
+const tripRequestLink = (id) => `${PUBLIC_URL}/approve/${id}?sig=${sign(`request:${id}`)}`;
 
 // ---------------------------------------------------------------------------
 // Approving things (shared by the app and the Telegram buttons)
 // ---------------------------------------------------------------------------
 
 async function decideTripRequest(id, approve) {
-  const before = await access.getRequest(id);
-  const r = await access.decideRequest(id, approve);
+  const before = await trips.getRequest(id);
+  const r = await trips.decideRequest(id, approve);
   if (r && before?.status === 'pending') {
     const who = telegram.escapeHtml(r.name);
     const what = telegram.escapeHtml(r.tripName);
@@ -228,145 +249,184 @@ async function decideTripRequest(id, approve) {
   return r;
 }
 
-async function decideMember(code, memberId, status) {
-  const member = await access.setMemberStatus(code, memberId, status);
+async function decideMember(code, phone, status) {
+  const trip = await trips.getTrip(code);
+  if (!trip || trip.ownerPhone === phone) return null; // the owner can't be removed
+  const member = await trips.setMemberStatus(code, phone, status);
   if (member?.tgMessageId) {
-    const trip = await access.getTrip(code);
-    const who = telegram.escapeHtml(member.name);
-    const where = telegram.escapeHtml(trip?.name);
     const label = { approved: '✅ Approved', declined: '❌ Declined', removed: '🚫 Removed' }[status];
-    telegram.settle(member.tgMessageId, `${label}: ${who} → <b>${where}</b>`);
+    telegram.settle(
+      member.tgMessageId,
+      `${label}: ${telegram.escapeHtml(member.name)} → <b>${telegram.escapeHtml(trip.name)}</b>`,
+    );
   }
   return member;
 }
 
 // ---------------------------------------------------------------------------
-// Routes: who am I, trip requests, admin
+// Routes: accounts
 // ---------------------------------------------------------------------------
 
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 
-// Called once when the app opens: agrees on this device's key and (re)sets the
-// year-long cookie. If the page lost its saved key (Safari's 7-day wipe, etc.),
-// the cookie still has it, so friends stay approved and owners stay owners.
-app.post('/api/device', (req, res) => {
-  const fromCookie = access.readCookie(req, access.DEVICE_COOKIE);
-  const fromPage = req.get('x-device-key');
-  const key = access.validDeviceKey(fromCookie)
-    ? fromCookie // the older identity wins
-    : access.validDeviceKey(fromPage)
-      ? fromPage
-      : access.newDeviceKey();
-  res.cookie(access.DEVICE_COOKIE, key, {
-    httpOnly: true, // page scripts can't read it
-    secure: req.secure, // https only once deployed
-    sameSite: 'lax',
-    maxAge: 365 * 24 * 60 * 60 * 1000,
-    path: '/',
-  });
-  res.set('Cache-Control', 'no-store');
-  res.json({ deviceKey: key });
-});
-
 app.get('/api/me', (req, res) => {
-  res.json({ admin: access.isAdmin(req), telegram: telegram.enabled });
+  res.set('Cache-Control', 'no-store');
+  res.json({ user: auth.publicUser(req.user), telegram: telegram.enabled });
 });
 
-// Admin creates a trip directly
-app.post('/api/trips', requireAdmin, async (req, res) => {
-  const name = cleanName(req.body?.name, 80);
-  if (!name) return res.status(400).json({ error: 'Give the trip a name.' });
-  const owner = { hash: access.deviceHash(req), name: cleanName(req.body?.ownerName, 40) || 'Admin' };
-  const code = await access.createTrip({ name, owner, adminOwned: true });
-  res.status(201).json({ code, name });
-});
-
-// Anyone else asks the admin to create a trip
 app.post(
-  '/api/trip-requests',
-  rateLimit({ windowMs: 60 * 60 * 1000, max: 5 }),
-  requireDevice,
-  async (req, res) => {
-    const tripName = cleanName(req.body?.tripName, 80);
-    const name = cleanName(req.body?.name, 40);
-    if (!tripName || !name) return res.status(400).json({ error: 'Enter a trip name and your name.' });
-    if (!access.adminConfigured) return res.status(503).json({ error: 'This app has no admin set up yet.' });
-
-    let r;
-    try {
-      r = await access.createRequest({ tripName, name, hash: req.deviceHash });
-    } catch (err) {
-      if (err.status) return res.status(err.status).json({ error: err.message });
-      throw err;
-    }
-    const messageId = await telegram.notify(
-      `🆕 <b>New trip request</b>\n${telegram.escapeHtml(name)} wants to start <b>${telegram.escapeHtml(tripName)}</b>`,
-      [
-        [
-          { text: '✅ Approve', callback_data: `tr:a:${r.id}` },
-          { text: '❌ Decline', callback_data: `tr:d:${r.id}` },
-        ],
-        ...linkButton('Open in TripShare', tripRequestLink(r.id)),
-      ],
-    );
-    if (messageId) await access.updateRequest(r.id, { tgMessageId: messageId });
-    res.status(201).json(access.publicRequest(r));
-  },
+  '/api/auth/signup',
+  rateLimit({ windowMs: 60 * 60 * 1000, max: 10 }),
+  handle(async (req, res) => {
+    const phone = auth.normalizePhone(req.body?.phone);
+    const name = cleanText(req.body?.name, 40);
+    const password = req.body?.password;
+    if (!phone) throw httpError(400, 'Enter a valid mobile number.');
+    if (!name) throw httpError(400, 'Enter your name.');
+    const problem = auth.passwordProblem(password);
+    if (problem) throw httpError(400, problem);
+    const user = await auth.createUser({ phone, name, password });
+    await auth.startSession(res, req, phone);
+    res.status(201).json({ user: auth.publicUser(user) });
+  }),
 );
 
-// The requester checks on their request
-app.get('/api/trip-requests/:id', async (req, res) => {
-  const r = await access.getRequest(String(req.params.id));
-  if (!r || (r.hash !== access.deviceHash(req) && !access.isAdmin(req))) {
-    return res.status(404).json({ error: 'Request not found.' });
-  }
-  res.json(access.publicRequest(r));
-});
+app.post(
+  '/api/auth/login',
+  rateLimit({ windowMs: 15 * 60 * 1000, max: 30 }),
+  handle(async (req, res) => {
+    const phone = auth.normalizePhone(req.body?.phone);
+    if (!phone || typeof req.body?.password !== 'string') throw httpError(400, 'Enter your mobile number and password.');
+    const user = await auth.verifyLogin(phone, req.body.password);
+    if (!user) throw httpError(401, 'Wrong mobile number or password.');
+    await auth.startSession(res, req, phone);
+    res.json({ user: auth.publicUser(user) });
+  }),
+);
 
-app.get('/api/admin/requests', requireAdmin, async (req, res) => {
-  const all = await access.listRequests();
-  res.json({ requests: all.slice(0, 50).map(access.publicRequest) });
-});
+app.post('/api/auth/logout', handle(async (req, res) => {
+  await auth.endSession(req, res);
+  res.json({ ok: true });
+}));
 
-// A single request: for the admin, or anyone holding the signed link from Telegram
-async function requestForApprover(req, res) {
+app.post('/api/me', auth.requireUser, handle(async (req, res) => {
+  const name = req.body?.name === undefined ? undefined : cleanText(req.body.name, 40);
+  const upiId = req.body?.upiId === undefined ? undefined : cleanText(req.body.upiId, 100).replace(/\s/g, '');
+  if (name === '') throw httpError(400, 'Name cannot be empty.');
+  if (upiId !== undefined && !auth.validUpi(upiId)) throw httpError(400, 'That UPI ID looks wrong. It should look like name@okaxis.');
+  const user = await auth.updateProfile(req.user.phone, { name, upiId });
+  res.json({ user: auth.publicUser(user) });
+}));
+
+app.post('/api/me/password', auth.requireUser, rateLimit({ windowMs: 15 * 60 * 1000, max: 10 }), handle(async (req, res) => {
+  const ok = await auth.verifyLogin(req.user.phone, String(req.body?.current ?? ''));
+  if (!ok) throw httpError(400, 'Your current password is wrong.');
+  const problem = auth.passwordProblem(req.body?.next);
+  if (problem) throw httpError(400, problem);
+  await auth.setPassword(req.user.phone, req.body.next);
+  await auth.startSession(res, req, req.user.phone); // stay logged in here; other devices are logged out
+  res.json({ ok: true });
+}));
+
+// Your trips and your trip requests (home page)
+app.get('/api/my-trips', auth.requireUser, handle(async (req, res) => {
+  const [mine, requests] = await Promise.all([trips.myTrips(req.user.phone), trips.listRequests()]);
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    trips: mine,
+    requests: requests
+      .filter((r) => r.phone === req.user.phone && (r.status !== 'approved' || Date.now() - r.decidedAt < 7 * 864e5))
+      .slice(0, 10)
+      .map(trips.publicRequest),
+  });
+}));
+
+// ---------------------------------------------------------------------------
+// Routes: trip requests, admin
+// ---------------------------------------------------------------------------
+
+// Admin creates a trip directly (and owns it)
+app.post('/api/trips', auth.requireAdmin, handle(async (req, res) => {
+  const name = cleanText(req.body?.name, 80);
+  if (!name) throw httpError(400, 'Give the trip a name.');
+  const code = await trips.createTrip({ name, owner: { phone: req.user.phone, name: req.user.name } });
+  res.status(201).json({ code, name });
+}));
+
+// Everyone else asks the admin to create a trip
+app.post('/api/trip-requests', auth.requireUser, rateLimit({ windowMs: 60 * 60 * 1000, max: 5 }), handle(async (req, res) => {
+  const tripName = cleanText(req.body?.tripName, 80);
+  if (!tripName) throw httpError(400, 'Enter a trip name.');
+  if (!auth.adminConfigured) throw httpError(503, 'This app has no admin set up yet.');
+  const r = await trips.createRequest({ tripName, user: req.user });
+  const messageId = await telegram.notify(
+    `🆕 <b>New trip request</b>\n${telegram.escapeHtml(r.name)} (${r.phone}) wants to start <b>${telegram.escapeHtml(tripName)}</b>`,
+    [
+      [
+        { text: '✅ Approve', callback_data: `tr:a:${r.id}` },
+        { text: '❌ Decline', callback_data: `tr:d:${r.id}` },
+      ],
+      ...linkButton('Open in TripShare', tripRequestLink(r.id)),
+    ],
+  );
+  if (messageId) await trips.updateRequest(r.id, { tgMessageId: messageId });
+  res.status(201).json(trips.publicRequest(r));
+}));
+
+app.get('/api/trip-requests/:id', auth.requireUser, handle(async (req, res) => {
+  const r = await trips.getRequest(String(req.params.id));
+  if (!r || (r.phone !== req.user.phone && !req.isAdmin)) throw httpError(404, 'Request not found.');
+  res.json(trips.publicRequest(r));
+}));
+
+app.get('/api/admin/requests', auth.requireAdmin, handle(async (req, res) => {
+  const all = await trips.listRequests();
+  res.json({ requests: all.slice(0, 50).map(trips.publicRequest) });
+}));
+
+// One request: for the admin, or anyone holding the signed link from Telegram
+async function requestForApprover(req) {
   const id = String(req.params.id);
   const sig = req.query.sig ?? req.body?.sig;
-  if (!access.isAdmin(req) && !access.verify(`request:${id}`, sig)) {
-    res.status(403).json({ error: 'This approval link is not valid.' });
-    return null;
-  }
-  const r = await access.getRequest(id);
-  if (!r) res.status(404).json({ error: 'Request not found.' });
+  if (!req.isAdmin && !verify(`request:${id}`, sig)) throw httpError(403, 'This approval link is not valid.');
+  const r = await trips.getRequest(id);
+  if (!r) throw httpError(404, 'Request not found.');
   return r;
 }
 
-app.get('/api/admin/requests/:id', async (req, res) => {
-  const r = await requestForApprover(req, res);
-  if (r) res.json(access.publicRequest(r));
-});
+app.get('/api/admin/requests/:id', handle(async (req, res) => {
+  res.json(trips.publicRequest(await requestForApprover(req)));
+}));
 
-app.post('/api/admin/requests/:id/decide', async (req, res) => {
-  const r = await requestForApprover(req, res);
-  if (!r) return;
-  const decided = await decideTripRequest(r.id, req.body?.approve === true);
-  res.json(access.publicRequest(decided));
-});
+app.post('/api/admin/requests/:id/decide', handle(async (req, res) => {
+  const r = await requestForApprover(req);
+  res.json(trips.publicRequest(await decideTripRequest(r.id, req.body?.approve === true)));
+}));
+
+// No OTP, so a forgotten password is reset by the admin: they get a temporary one to pass on.
+app.post('/api/admin/reset-password', auth.requireAdmin, handle(async (req, res) => {
+  const phone = auth.normalizePhone(req.body?.phone);
+  if (!phone) throw httpError(400, 'Enter a valid mobile number.');
+  const user = await auth.getUser(phone);
+  if (!user) throw httpError(404, 'No account with that number.');
+  const temp = crypto.randomBytes(6).toString('base64url').replace(/[-_]/g, 'x').slice(0, 8);
+  await auth.setPassword(phone, temp);
+  res.json({ name: user.name, phone, tempPassword: temp });
+}));
 
 // ---------------------------------------------------------------------------
 // Routes: trips, members
 // ---------------------------------------------------------------------------
 
-// Trip details + photo list with short-lived view URLs (approved people only)
-app.get('/api/trips/:code', async (req, res) => {
+app.get('/api/trips/:code', handle(async (req, res) => {
   const found = await loadTrip(req, res);
   if (!found) return;
-  const { code, trip, who } = found;
+  const { code, trip, role } = found;
   const [photos, thumbs, previews, members] = await Promise.all([
     listPhotos(code),
     listDerivedIds(code, 'thumb'),
     listDerivedIds(code, 'preview'),
-    access.getMembers(code),
+    trips.getMembers(code),
   ]);
   const withUrls = await Promise.all(
     photos.map(async ({ key, ...p }) => ({
@@ -381,140 +441,107 @@ app.get('/api/trips/:code', async (req, res) => {
     code,
     name: trip.name,
     createdAt: trip.createdAt,
-    ownerName: trip.owner?.name ?? null,
-    role: who.role,
-    myName: who.name ?? null,
-    pendingCount: access.canManage(who.role) ? members.filter((m) => m.status === 'pending').length : 0,
+    ownerName: trip.ownerName ?? null,
+    role,
+    pendingCount: trips.canManage(role) ? members.filter((m) => m.status === 'pending').length : 0,
+    memberCount: members.filter((m) => m.status === 'approved').length,
     photos: withUrls,
   });
-});
+}));
 
-// Ask to join a trip
-app.post(
-  '/api/trips/:code/join',
-  rateLimit({ windowMs: 60 * 60 * 1000, max: 20 }),
-  requireDevice,
-  async (req, res) => {
-    const code = access.normalizeCode(req.params.code);
-    const trip = code ? await access.getTrip(code) : null;
-    if (!trip) return res.status(404).json({ error: 'No trip found with that code.' });
-    const who = await access.roleIn(req, code, trip);
-    if (access.canView(who.role)) return res.json({ status: 'approved' });
+// Ask to join a trip (admins are let straight in)
+app.post('/api/trips/:code/join', auth.requireUser, rateLimit({ windowMs: 60 * 60 * 1000, max: 20 }), handle(async (req, res) => {
+  const code = trips.normalizeCode(req.params.code);
+  const trip = code ? await trips.getTrip(code) : null;
+  if (!trip) throw httpError(404, 'No trip found with that code.');
+  const existing = await trips.getMember(code, req.user.phone);
+  if (existing?.status === 'approved' || trip.ownerPhone === req.user.phone) return res.json({ status: 'approved' });
 
-    const name = cleanName(req.body?.name, 40);
-    if (!name) return res.status(400).json({ error: 'Enter your name.' });
-    let result;
-    try {
-      result = await access.requestJoin(code, req.deviceHash, name);
-    } catch (err) {
-      if (err.status) return res.status(err.status).json({ error: err.message });
-      throw err;
-    }
-    // You get a Telegram ping for trips you own (and old trips made before owners
-    // existed, which only you can manage); other owners see requests in the app.
-    if (result.isNew && (trip.adminOwned || !trip.owner)) {
-      const { member } = result;
-      const messageId = await telegram.notify(
-        `🙋 <b>${telegram.escapeHtml(name)}</b> wants to join <b>${telegram.escapeHtml(trip.name)}</b>`,
+  const result = await trips.requestJoin(code, req.user);
+  if (req.isAdmin) {
+    await trips.setMemberStatus(code, req.user.phone, 'approved');
+    return res.json({ status: 'approved' });
+  }
+  // You get a Telegram ping for trips you own (and old trips with no owner, which
+  // only you can manage); other owners see requests in the app.
+  const adminOwned = !trip.ownerPhone || auth.isAdminPhone(trip.ownerPhone);
+  if (result.isNew && adminOwned) {
+    const messageId = await telegram.notify(
+      `🙋 <b>${telegram.escapeHtml(req.user.name)}</b> (${req.user.phone}) wants to join <b>${telegram.escapeHtml(trip.name)}</b>`,
+      [
         [
-          [
-            { text: '✅ Approve', callback_data: `jm:a:${code}:${member.id}` },
-            { text: '❌ Decline', callback_data: `jm:d:${code}:${member.id}` },
-          ],
+          { text: '✅ Approve', callback_data: `jm:a:${code}:${req.user.phone}` },
+          { text: '❌ Decline', callback_data: `jm:d:${code}:${req.user.phone}` },
         ],
-      );
-      if (messageId) await access.setMemberStatus(code, member.id, 'pending', { tgMessageId: messageId, decidedAt: null });
-    }
-    res.json({ status: result.member.status });
-  },
-);
+      ],
+    );
+    if (messageId) await trips.setMemberFields(code, req.user.phone, { tgMessageId: messageId });
+  }
+  res.json({ status: result.member.status });
+}));
 
-// Owner: see who's in / waiting
-app.get('/api/trips/:code/members', async (req, res) => {
+app.get('/api/trips/:code/members', handle(async (req, res) => {
   const found = await loadTrip(req, res, 'manage');
   if (!found) return;
-  const members = await access.getMembers(found.code);
-  res.json({ ownerName: found.trip.owner?.name ?? null, members: members.map(access.publicMember) });
-});
+  const members = await trips.getMembers(found.code);
+  res.json({ ownerName: found.trip.ownerName ?? null, members: members.map(trips.publicMember) });
+}));
 
-// Owner: approve / decline / remove someone
-app.post('/api/trips/:code/members/:id', async (req, res) => {
+app.post('/api/trips/:code/members/:phone', handle(async (req, res) => {
   const found = await loadTrip(req, res, 'manage');
   if (!found) return;
   const status = req.body?.status;
-  if (!['approved', 'declined', 'removed'].includes(status)) {
-    return res.status(400).json({ error: 'Unknown status.' });
-  }
-  const member = await decideMember(found.code, String(req.params.id), status);
-  if (!member) return res.status(404).json({ error: 'Person not found.' });
-  res.json({ member: access.publicMember(member) });
-});
+  if (!['approved', 'declined', 'removed'].includes(status)) throw httpError(400, 'Unknown status.');
+  const member = await decideMember(found.code, String(req.params.phone), status);
+  if (!member) throw httpError(404, 'Person not found.');
+  res.json({ member: trips.publicMember(member) });
+}));
 
 // ---------------------------------------------------------------------------
 // Routes: photos
 // ---------------------------------------------------------------------------
 
-// Ask for upload URLs; the browser then PUTs each file straight to S3
-app.post('/api/trips/:code/uploads', async (req, res) => {
-  const found = await loadTrip(req, res);
-  if (!found) return;
-  const { code, who } = found;
-
-  const files = Array.isArray(req.body?.files) ? req.body.files : [];
-  if (files.length === 0) return res.status(400).json({ error: 'No files given.' });
-  if (files.length > MAX_FILES_PER_REQUEST) {
-    return res.status(400).json({ error: `At most ${MAX_FILES_PER_REQUEST} files per request.` });
-  }
-
-  // Use the approved name, so nobody can post as someone else.
-  const uploader = who.name || cleanName(req.body?.uploader, 40);
-  const whoPart = Buffer.from(uploader, 'utf8').toString('base64url');
-  const now = Date.now();
-
-  const uploads = [];
-  for (const [i, file] of files.entries()) {
-    const resolved = resolveType(file);
-    if (!resolved) {
-      return res.status(400).json({ error: `"${file.name}" is not a photo or video.` });
-    }
-    if (!(Number(file.size) > 0) || Number(file.size) > MAX_FILE_BYTES) {
-      return res.status(400).json({ error: `"${file.name}" is empty or larger than 1 GB.` });
-    }
-    // now + i keeps the order the files were picked in
-    const rand = crypto.randomBytes(4).toString('hex');
-    const id = `${now + i}.${rand}.${whoPart}.${resolved.ext}`;
-    const url = await getSignedUrl(
-      s3,
-      new PutObjectCommand({ Bucket: BUCKET, Key: photosPrefix(code) + id, ContentType: resolved.type }),
-      { expiresIn: UPLOAD_URL_TTL },
-    );
-    const isImage = resolved.type.startsWith('image/');
-    const isHeic = HEIC_EXTS.has(resolved.ext);
-    uploads.push({
-      id,
-      url,
-      contentType: resolved.type,
-      thumbUrl: isImage ? await derivedUploadUrl(code, 'thumb', id) : null,
-      previewUrl: isHeic ? await derivedUploadUrl(code, 'preview', id) : null,
-    });
-  }
-  res.json({ uploads });
-});
-
-// Upload URLs for thumbs/previews that are missing (photos added before this
-// feature existed, or an upload that stopped halfway). Any member's browser can
-// fill these in; it can never overwrite an existing one.
-app.post('/api/trips/:code/derivatives', async (req, res) => {
+app.post('/api/trips/:code/uploads', handle(async (req, res) => {
   const found = await loadTrip(req, res);
   if (!found) return;
   const { code } = found;
 
+  const files = Array.isArray(req.body?.files) ? req.body.files : [];
+  if (files.length === 0) throw httpError(400, 'No files given.');
+  if (files.length > MAX_FILES_PER_REQUEST) throw httpError(400, `At most ${MAX_FILES_PER_REQUEST} files per request.`);
+
+  const whoPart = Buffer.from(req.user.name, 'utf8').toString('base64url');
+  const now = Date.now();
+  const uploads = [];
+  for (const [i, file] of files.entries()) {
+    const resolved = resolveType(file);
+    if (!resolved) throw httpError(400, `"${file.name}" is not a photo or video.`);
+    if (!(Number(file.size) > 0) || Number(file.size) > MAX_FILE_BYTES) {
+      throw httpError(400, `"${file.name}" is empty or larger than 1 GB.`);
+    }
+    // now + i keeps the order the files were picked in
+    const id = `${now + i}.${crypto.randomBytes(4).toString('hex')}.${whoPart}.${resolved.ext}`;
+    uploads.push({
+      id,
+      url: await uploadUrl(photosPrefix(code) + id, resolved.type),
+      contentType: resolved.type,
+      thumbUrl: resolved.type.startsWith('image/') ? await derivedUploadUrl(code, 'thumb', id) : null,
+      previewUrl: HEIC_EXTS.has(resolved.ext) ? await derivedUploadUrl(code, 'preview', id) : null,
+    });
+  }
+  res.json({ uploads });
+}));
+
+// Fill in missing thumbs/previews; can never overwrite an existing one.
+app.post('/api/trips/:code/derivatives', handle(async (req, res) => {
+  const found = await loadTrip(req, res);
+  if (!found) return;
+  const { code } = found;
   const items = Array.isArray(req.body?.items) ? req.body.items : [];
   if (items.length === 0 || items.length > MAX_DERIVATIVES_PER_REQUEST) {
-    return res.status(400).json({ error: `Send 1 to ${MAX_DERIVATIVES_PER_REQUEST} items.` });
+    throw httpError(400, `Send 1 to ${MAX_DERIVATIVES_PER_REQUEST} items.`);
   }
   const photos = new Map((await listPhotos(code)).map((p) => [p.id, p]));
-
   const urls = [];
   for (const { id, kind } of items) {
     const photo = photos.get(id);
@@ -523,33 +550,29 @@ app.post('/api/trips/:code/derivatives', async (req, res) => {
     urls.push({ id, kind, url: await derivedUploadUrl(code, kind, id, { onlyIfMissing: true }) });
   }
   res.json({ urls });
-});
+}));
 
-// A short-lived link for the ZIP (a plain link can't send the device key header)
-app.post('/api/trips/:code/zip-link', async (req, res) => {
+// A short-lived link for the ZIP (a plain link download keeps working without JS)
+app.post('/api/trips/:code/zip-link', handle(async (req, res) => {
   const found = await loadTrip(req, res);
   if (!found) return;
   const exp = Math.floor(Date.now() / 1000) + ZIP_LINK_TTL;
-  const sig = access.sign(`zip:${found.code}:${exp}`);
-  res.json({ url: `/api/trips/${found.code}/download.zip?exp=${exp}&sig=${sig}` });
-});
+  res.json({ url: `/api/trips/${found.code}/download.zip?exp=${exp}&sig=${sign(`zip:${found.code}:${exp}`)}` });
+}));
 
-// Everything as one ZIP (handy on laptops)
-app.get('/api/trips/:code/download.zip', async (req, res) => {
-  const code = access.normalizeCode(req.params.code);
+app.get('/api/trips/:code/download.zip', handle(async (req, res) => {
+  const code = trips.normalizeCode(req.params.code);
   const exp = Number(req.query.exp);
-  if (!code || !(exp > Date.now() / 1000) || !access.verify(`zip:${code}:${exp}`, req.query.sig)) {
+  if (!code || !(exp > Date.now() / 1000) || !verify(`zip:${code}:${exp}`, req.query.sig)) {
     return res.status(403).send('This download link has expired. Go back and tap ZIP again.');
   }
-  const trip = await access.getTrip(code);
+  const trip = await trips.getTrip(code);
   if (!trip) return res.status(404).send('Trip not found.');
   const photos = await listPhotos(code);
 
   const safeName = trip.name.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || code;
   res.attachment(`${safeName}.zip`);
-
-  // Photos and videos are already compressed; "store" skips wasted CPU.
-  const archive = archiver('zip', { store: true });
+  const archive = archiver('zip', { store: true }); // photos are already compressed
   let aborted = false;
   res.on('close', () => {
     if (!res.writableFinished) {
@@ -562,8 +585,6 @@ app.get('/api/trips/:code/download.zip', async (req, res) => {
     res.destroy(err);
   });
   archive.pipe(res);
-
-  // One photo at a time so we never hold dozens of S3 connections open.
   for (const p of photos) {
     if (aborted) return;
     const obj = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key: p.key }));
@@ -573,19 +594,197 @@ app.get('/api/trips/:code/download.zip', async (req, res) => {
     });
   }
   if (!aborted) await archive.finalize();
-});
+}));
+
+// ---------------------------------------------------------------------------
+// Routes: expenses (Splitwise)
+// ---------------------------------------------------------------------------
+
+const todayIso = () => new Date(Date.now() + 5.5 * 36e5).toISOString().slice(0, 10); // India date
+
+/** Approved people in the trip, with current names and UPI IDs from their profiles. */
+async function tripPeople(members) {
+  const approved = members.filter((m) => m.status === 'approved');
+  return Promise.all(
+    approved.map(async (m) => {
+      const u = await auth.getUser(m.phone);
+      return { phone: m.phone, name: u?.name ?? m.name, upiId: u?.upiId ?? '', owner: Boolean(m.owner) };
+    }),
+  );
+}
+
+app.get('/api/trips/:code/expenses', handle(async (req, res) => {
+  const found = await loadTrip(req, res);
+  if (!found) return;
+  const { code, role } = found;
+  const { members, expenses, payments } = await trips.tripItems(code);
+  const people = await tripPeople(members);
+
+  // People who left but still appear in old expenses keep their name.
+  const names = Object.fromEntries(members.map((m) => [m.phone, m.name]));
+  for (const p of people) names[p.phone] = p.name;
+
+  const net = money.balances(expenses, payments);
+  const byCategory = {};
+  for (const e of expenses) byCategory[e.category] = (byCategory[e.category] ?? 0) + e.amountPaise;
+
+  const list = await Promise.all(
+    expenses
+      .sort((a, b) => (b.date === a.date ? b.createdAt - a.createdAt : b.date.localeCompare(a.date)))
+      .map(async (e) => ({
+        ...money.publicExpense(e),
+        receiptUrl: e.receiptKey ? await viewUrl(e.receiptKey) : null,
+      })),
+  );
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    me: req.user.phone,
+    canManage: trips.canManage(role),
+    people,
+    names,
+    categories: money.CATEGORIES,
+    expenses: list,
+    payments: payments.sort((a, b) => b.createdAt - a.createdAt).map(money.publicPayment),
+    balances: net,
+    suggestions: money.settleUp(net),
+    byCategory,
+    totalPaise: expenses.reduce((s, e) => s + e.amountPaise, 0),
+  });
+}));
+
+// Upload link for a receipt photo (the browser converts it to JPG first)
+app.post('/api/trips/:code/receipts', handle(async (req, res) => {
+  const found = await loadTrip(req, res);
+  if (!found) return;
+  const key = `${receiptPrefix(found.code)}${trips.newId()}.jpg`;
+  res.json({ key, url: await uploadUrl(key, 'image/jpeg') });
+}));
+
+/** Validates an expense from the request body. existing: the expense being edited. */
+async function readExpense(req, code, existing) {
+  const b = req.body ?? {};
+  const description = cleanText(b.description, 80);
+  if (!description) throw httpError(400, 'What was it for?');
+  const amountPaise = money.toPaise(b.amount);
+  if (!amountPaise) throw httpError(400, 'Enter an amount.');
+
+  const people = new Set((await trips.getMembers(code)).filter((m) => m.status === 'approved').map((m) => m.phone));
+  // When editing, people who have since left can stay in it.
+  if (existing) {
+    people.add(existing.paidBy);
+    Object.keys(existing.split).forEach((p) => people.add(p));
+  }
+  const paidBy = String(b.paidBy ?? '');
+  if (!people.has(paidBy)) throw httpError(400, 'The person who paid must be in this trip.');
+  const splitType = money.SPLIT_TYPES.includes(b.splitType) ? b.splitType : 'equal';
+  const split = money.computeSplit(amountPaise, splitType, b.splitInput, people);
+
+  const category = money.CATEGORIES.includes(b.category) ? b.category : 'other';
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(b.date ?? '') ? b.date : todayIso();
+  let receiptKey = b.receiptKey ?? null;
+  if (receiptKey && !(typeof receiptKey === 'string' && receiptKey.startsWith(receiptPrefix(code)) && /^[\w-]+\.jpg$/.test(receiptKey.slice(receiptPrefix(code).length)))) {
+    throw httpError(400, 'Bad receipt.');
+  }
+  return { description, amountPaise, paidBy, splitType, splitInput: b.splitInput ?? null, split, category, date, receiptKey };
+}
+
+app.post('/api/trips/:code/expenses', handle(async (req, res) => {
+  const found = await loadTrip(req, res);
+  if (!found) return;
+  const { code } = found;
+  const { expenses } = await trips.tripItems(code);
+  if (expenses.length >= MAX_EXPENSES_PER_TRIP) throw httpError(400, 'This trip has too many expenses.');
+  const data = await readExpense(req, code);
+  const id = trips.newId();
+  const item = { PK: `TRIP#${code}`, SK: `EXP#${id}`, id, ...data, createdBy: req.user.phone, createdAt: Date.now() };
+  await db.put(item);
+  res.status(201).json({ expense: money.publicExpense(item) });
+}));
+
+async function loadExpense(found, id, user) {
+  const e = await db.get(`TRIP#${found.code}`, `EXP#${id}`);
+  if (!e) throw httpError(404, 'Expense not found.');
+  const mayEdit = e.createdBy === user.phone || e.paidBy === user.phone || trips.canManage(found.role);
+  if (!mayEdit) throw httpError(403, 'Only the person who added or paid it (or the trip owner) can change this.');
+  return e;
+}
+
+app.put('/api/trips/:code/expenses/:id', handle(async (req, res) => {
+  const found = await loadTrip(req, res);
+  if (!found) return;
+  const existing = await loadExpense(found, String(req.params.id), req.user);
+  const data = await readExpense(req, found.code, existing);
+  const updated = await db.update(existing.PK, existing.SK, { ...data, updatedAt: Date.now() });
+  res.json({ expense: money.publicExpense(updated) });
+}));
+
+app.delete('/api/trips/:code/expenses/:id', handle(async (req, res) => {
+  const found = await loadTrip(req, res);
+  if (!found) return;
+  const e = await loadExpense(found, String(req.params.id), req.user);
+  await db.remove(e.PK, e.SK);
+  res.json({ ok: true });
+}));
+
+// Record a payment (settle up): from pays to
+app.post('/api/trips/:code/payments', handle(async (req, res) => {
+  const found = await loadTrip(req, res);
+  if (!found) return;
+  const { code, role } = found;
+  const { members, expenses, payments } = await trips.tripItems(code);
+  const known = new Set([
+    ...members.filter((m) => m.status === 'approved').map((m) => m.phone),
+    ...Object.keys(money.balances(expenses, payments)),
+  ]);
+  const from = String(req.body?.from ?? '');
+  const to = String(req.body?.to ?? '');
+  const amountPaise = money.toPaise(req.body?.amount);
+  if (!known.has(from) || !known.has(to) || from === to) throw httpError(400, 'Pick two different people in this trip.');
+  if (!amountPaise) throw httpError(400, 'Enter an amount.');
+  if (req.user.phone !== from && req.user.phone !== to && !trips.canManage(role)) {
+    throw httpError(403, 'You can only record payments you made or received.');
+  }
+  const method = ['upi', 'cash', 'other'].includes(req.body?.method) ? req.body.method : 'other';
+  const id = trips.newId();
+  const item = {
+    PK: `TRIP#${code}`,
+    SK: `PAY#${id}`,
+    id,
+    from,
+    to,
+    amountPaise,
+    method,
+    note: cleanText(req.body?.note, 80),
+    createdBy: req.user.phone,
+    createdAt: Date.now(),
+  };
+  await db.put(item);
+  res.status(201).json({ payment: money.publicPayment(item) });
+}));
+
+app.delete('/api/trips/:code/payments/:id', handle(async (req, res) => {
+  const found = await loadTrip(req, res);
+  if (!found) return;
+  const p = await db.get(`TRIP#${found.code}`, `PAY#${String(req.params.id)}`);
+  if (!p) throw httpError(404, 'Payment not found.');
+  const me = req.user.phone;
+  if (![p.createdBy, p.from, p.to].includes(me) && !trips.canManage(found.role)) {
+    throw httpError(403, 'Only the people in this payment (or the trip owner) can remove it.');
+  }
+  await db.remove(p.PK, p.SK);
+  res.json({ ok: true });
+}));
 
 // ---------------------------------------------------------------------------
 // Telegram: Approve / Decline buttons, and /start tells you your chat ID
 // ---------------------------------------------------------------------------
 
-const TELEGRAM_SECRET = access.sign('telegram-webhook');
+const TELEGRAM_SECRET = sign('telegram-webhook');
 
 app.post('/api/telegram/webhook', async (req, res) => {
   if (req.get('x-telegram-bot-api-secret-token') !== TELEGRAM_SECRET) return res.sendStatus(403);
   res.sendStatus(200); // answer Telegram right away; work continues below
   const update = req.body ?? {};
-
   try {
     if (update.message?.text?.startsWith('/start')) {
       await telegram.reply(
@@ -595,7 +794,6 @@ app.post('/api/telegram/webhook', async (req, res) => {
       );
       return;
     }
-
     const q = update.callback_query;
     if (!q) return;
     if (!telegram.isAdminChat(q.from?.id)) {
@@ -608,8 +806,8 @@ app.post('/api/telegram/webhook', async (req, res) => {
       const r = await decideTripRequest(rest[0], approve);
       await telegram.answerButton(q.id, r ? (r.status === 'approved' ? 'Approved ✅' : 'Declined') : 'Request not found');
     } else if (kind === 'jm') {
-      const [code, memberId] = rest;
-      const m = await decideMember(code, memberId, approve ? 'approved' : 'declined');
+      const [code, phone] = rest;
+      const m = await decideMember(code, phone, approve ? 'approved' : 'declined');
       await telegram.answerButton(q.id, m ? (approve ? 'Approved ✅' : 'Declined') : 'Request not found');
     }
   } catch (err) {
@@ -623,7 +821,6 @@ app.use('/api', (req, res) => res.status(404).json({ error: 'Not found.' }));
 // Frontend (React)
 //   --dev : Vite runs inside this server, with hot reload, on the same port
 //   else  : serve the production build from dist/ (run `npm run build` first)
-// Any non-API path (e.g. /t/ABCD2345) gets the app's index.html.
 // ---------------------------------------------------------------------------
 
 if (DEV) {
@@ -655,11 +852,20 @@ httpServer.on('error', (err) => {
   process.exit(1);
 });
 
+try {
+  await db.ensureTable();
+} catch (err) {
+  console.error(
+    `\nCould not open the DynamoDB table "${db.TABLE}": ${err.name}: ${err.message}\n` +
+      'Check that the IAM user has the DynamoDB permissions from aws/iam-policy.json.\n',
+  );
+  process.exit(1);
+}
+
 httpServer.listen(PORT, async () => {
   console.log(`TripShare running at http://localhost:${PORT}${DEV ? ' (dev mode)' : ''}`);
-  if (!access.adminConfigured) {
-    console.warn('⚠  ADMIN_KEY is not set (or shorter than 16 characters): nobody can approve new trips.');
-  }
+  if (!auth.adminConfigured) console.warn('⚠  ADMIN_PHONES is not set: nobody is admin, so nobody can approve new trips.');
+  if (!secretConfigured) console.warn('⚠  APP_SECRET is not set: approval/ZIP links stop working after each restart.');
   if (telegram.hasToken && PUBLIC_URL.startsWith('https://')) {
     const ok = await telegram.setWebhook(`${PUBLIC_URL}/api/telegram/webhook`, TELEGRAM_SECRET);
     console.log(ok ? 'Telegram buttons connected.' : 'Telegram webhook could not be set (see warning above).');

@@ -22,7 +22,11 @@ services:
         sync: false
       - key: AWS_SECRET_ACCESS_KEY
         sync: false
-      - key: ADMIN_KEY # same value as in your .env
+      - key: DYNAMODB_TABLE
+        value: tripshare
+      - key: ADMIN_PHONES # your mobile number(s), comma-separated
+        sync: false
+      - key: ADMIN_KEY # signs links; same value as in your .env (APP_SECRET also works)
         sync: false
       - key: TELEGRAM_BOT_TOKEN
         sync: false

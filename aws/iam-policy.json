@@ -12,6 +12,24 @@
       "Effect": "Allow",
       "Action": ["s3:GetObject", "s3:PutObject"],
       "Resource": "arn:aws:s3:::tripshare-photos/trips/*"
+    },
+    {
+      "Sid": "TripShareTable",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:CreateTable",
+        "dynamodb:DescribeTable",
+        "dynamodb:UpdateTimeToLive",
+        "dynamodb:GetItem",
+        "dynamodb:PutItem",
+        "dynamodb:UpdateItem",
+        "dynamodb:DeleteItem",
+        "dynamodb:Query"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:ap-south-1:*:table/tripshare",
+        "arn:aws:dynamodb:ap-south-1:*:table/tripshare/index/*"
+      ]
     }
   ]
 }

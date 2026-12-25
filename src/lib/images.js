@@ -72,6 +72,18 @@ async function limited(fn) {
   }
 }
 
+/** A receipt photo (any format, HEIC too) as a readable JPG, max 2000 px. Throws if unreadable. */
+export function fileToJpeg(file, { maxSide = 2000, quality = 0.85 } = {}) {
+  return limited(async () => {
+    const bitmap = await decode(file, isHeicFile(file));
+    try {
+      return await encode(bitmap, maxSide, quality);
+    } finally {
+      bitmap.close?.();
+    }
+  });
+}
+
 /** Never throws: anything that fails just comes back as null. */
 export function makeDerivatives(blob, { thumb = true, preview = false, heic = false } = {}) {
   return limited(async () => {

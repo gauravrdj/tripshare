@@ -1,45 +1,10 @@
 // Small helpers shared across the app.
 
-// This browser's private key. The server only keeps a hash of it and uses it to
-// recognise "the same phone" (owner / approved member) without accounts.
-export function deviceKey() {
-  let key = localStorage.getItem(DEVICE_KEY);
-  if (!key) {
-    const bytes = crypto.getRandomValues(new Uint8Array(32));
-    key = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-    localStorage.setItem(DEVICE_KEY, key);
-  }
-  return key;
-}
-
-/**
- * Run once before the app starts: the server keeps this device's key in a
- * year-long cookie too, and hands it back if the browser lost its saved copy.
- */
-export async function syncDeviceKey() {
-  const local = localStorage.getItem(DEVICE_KEY);
-  try {
-    const res = await fetch('/api/device', {
-      method: 'POST',
-      headers: local ? { 'X-Device-Key': local } : {},
-      signal: AbortSignal.timeout(8000),
-    });
-    const { deviceKey: key } = await res.json();
-    if (key) localStorage.setItem(DEVICE_KEY, key);
-  } catch {
-    deviceKey(); // offline or server waking up: carry on with the local key
-  }
-}
-
+// Calls the backend. Login is a cookie, so nothing to attach here.
 export async function api(path, { method = 'GET', body } = {}) {
-  const adminKey = storage.getAdminKey();
   const res = await fetch(path, {
     method,
-    headers: {
-      'X-Device-Key': deviceKey(),
-      ...(adminKey ? { 'X-Admin-Key': adminKey } : {}),
-      ...(body ? { 'Content-Type': 'application/json' } : {}),
-    },
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
@@ -47,9 +12,27 @@ export async function api(path, { method = 'GET', body } = {}) {
     const err = new Error(data.error || `Request failed (${res.status})`);
     err.status = res.status;
     err.data = data;
+    if (res.status === 401) window.dispatchEvent(new Event('tripshare:logged-out'));
     throw err;
   }
   return data;
+}
+
+// ---- money (all amounts are whole paise) ----
+const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 });
+export const rupees = (paise) => inr.format(Math.round(paise) / 100).replace(/\.00$/, '');
+export const toRupeeInput = (paise) => String(Math.round(paise) / 100);
+
+// UPI deep link: opens GPay / PhonePe / Paytm with payee and amount filled in.
+export function upiLink({ upiId, name, paise, note }) {
+  const p = new URLSearchParams({ pa: upiId, pn: name, am: (paise / 100).toFixed(2), cu: 'INR', tn: note.slice(0, 50) });
+  return `upi://pay?${p.toString().replace(/\+/g, '%20')}`;
+}
+
+// Shows a phone number as +91 98765 43210
+export function prettyPhone(phone = '') {
+  const m = phone.match(/^\+91(\d{5})(\d{5})$/);
+  return m ? `+91 ${m[1]} ${m[2]}` : phone;
 }
 
 export const normalizeCode = (raw) => String(raw ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -124,42 +107,9 @@ export const initials = (name = '') =>
 
 export const isTouch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
 
-// ---- localStorage ----
-const NAME_KEY = 'tripshare:name';
-const TRIPS_KEY = 'tripshare:trips';
-const DEVICE_KEY = 'tripshare:device';
-const ADMIN_KEY = 'tripshare:admin';
-const REQUESTS_KEY = 'tripshare:requests';
-
-const readJson = (key, fallback) => {
-  try {
-    return JSON.parse(localStorage.getItem(key)) ?? fallback;
-  } catch {
-    return fallback;
-  }
-};
-
+// ---- localStorage (only remembers where to go after logging in) ----
 export const storage = {
-  getAdminKey: () => localStorage.getItem(ADMIN_KEY) || '',
-  setAdminKey: (key) => localStorage.setItem(ADMIN_KEY, key),
-  clearAdminKey: () => localStorage.removeItem(ADMIN_KEY),
-  // Trip requests this device has sent: [{ id, tripName }]
-  getRequests: () => readJson(REQUESTS_KEY, []),
-  addRequest(r) {
-    localStorage.setItem(REQUESTS_KEY, JSON.stringify([r, ...storage.getRequests()].slice(0, 10)));
-  },
-  removeRequest(id) {
-    localStorage.setItem(REQUESTS_KEY, JSON.stringify(storage.getRequests().filter((r) => r.id !== id)));
-  },
-  getName: () => localStorage.getItem(NAME_KEY) || '',
-  setName: (name) => localStorage.setItem(NAME_KEY, name),
-  getTrips: () => readJson(TRIPS_KEY, []),
-  rememberTrip(code, name, count) {
-    const list = storage.getTrips().filter((t) => t.code !== code);
-    list.unshift({ code, name, count, visitedAt: Date.now() });
-    localStorage.setItem(TRIPS_KEY, JSON.stringify(list.slice(0, 20)));
-  },
-  forgetTrip(code) {
-    localStorage.setItem(TRIPS_KEY, JSON.stringify(storage.getTrips().filter((t) => t.code !== code)));
-  },
+  getNext: () => sessionStorage.getItem('tripshare:next') || '/',
+  setNext: (path) => sessionStorage.setItem('tripshare:next', path),
+  clearNext: () => sessionStorage.removeItem('tripshare:next'),
 };
